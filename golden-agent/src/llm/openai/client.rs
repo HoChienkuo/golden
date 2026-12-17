@@ -9,7 +9,7 @@ use crate::error::{ApiErrorBody, Error};
 use crate::llm::chat::{
     ChatEvent, ChatModel, ChatRequest, ChatResponse, ChatStream, PartialToolCall,
 };
-use crate::llm::http::HttpConfig;
+use crate::llm::http::{HttpConfig, HttpTransport};
 use crate::llm::models::{ModelCatalog, ModelInfo};
 
 use super::translate;
@@ -20,10 +20,9 @@ use super::translate;
 /// themselves.
 #[derive(Clone)]
 pub struct OpenAiLlm {
-    http: reqwest::Client,
+    http: HttpTransport,
     api_key: String,
     base_url: String,
-    config: HttpConfig,
     supports_fast_mode: bool,
 }
 
@@ -35,12 +34,10 @@ impl OpenAiLlm {
     /// local OpenAI-compatible servers (llama.cpp, Ollama, LM Studio) that
     /// do not require authentication.
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Self {
-        let config = HttpConfig::default();
         Self {
-            http: config.build_client(),
+            http: HttpTransport::default(),
             api_key: api_key.into(),
             base_url: base_url.into(),
-            config,
             supports_fast_mode: false,
         }
     }
@@ -52,10 +49,32 @@ impl OpenAiLlm {
         client
     }
 
-    /// Replaces the HTTP reliability settings, rebuilding the underlying client.
+    /// Uses the supplied client for chat, SSE streams and model listings.
+    /// Cloning the client lets multiple providers share its connection pool.
+    ///
+    /// In either builder order, the client controls connection settings and may
+    /// limit streams. [`HttpConfig::timeout`] applies only to non-streaming requests.
+    ///
+    /// ```
+    /// use golden_agent::{OpenAiLlm, reqwest};
+    /// use std::time::Duration;
+    ///
+    /// let client = reqwest::Client::builder()
+    ///     .connect_timeout(Duration::from_secs(10))
+    ///     .build()?;
+    /// let llm = OpenAiLlm::openai_default("api-key").with_http_client(client);
+    /// # Ok::<(), reqwest::Error>(())
+    /// ```
+    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
+        self.http.set_client(client);
+        self
+    }
+
+    /// Updates HTTP settings while preserving any client supplied via
+    /// [`with_http_client`](Self::with_http_client).
+    /// [`HttpConfig::connect_timeout`] only configures the built-in client.
     pub fn with_http_config(mut self, config: HttpConfig) -> Self {
-        self.http = config.build_client();
-        self.config = config;
+        self.http.set_config(config);
         self
     }
 
@@ -70,11 +89,11 @@ impl OpenAiLlm {
     /// `name` and a context-window size in `context_window`. These fields
     /// remain optional because the OpenAI model-listing schema omits them.
     pub async fn list_models(&self) -> Result<Vec<ModelInfo>, Error> {
-        let mut request = self.http.get(self.endpoint("/models"));
+        let mut request = self.http.client.get(self.endpoint("/models"));
         if !self.api_key.is_empty() {
             request = request.bearer_auth(&self.api_key);
         }
-        let response = self.config.bound(request).send().await?;
+        let response = self.http.config.bound(request).send().await?;
 
         let status = response.status();
         if !status.is_success() {
@@ -102,6 +121,7 @@ impl OpenAiLlm {
     fn completion_request(&self, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
         let mut req = self
             .http
+            .client
             .post(self.endpoint("/chat/completions"))
             .json(body);
         if !self.api_key.is_empty() {
@@ -115,7 +135,7 @@ impl OpenAiLlm {
         body: &(impl serde::Serialize + Sync),
     ) -> Result<ChatResponse, Error> {
         let req = self.completion_request(body);
-        let response = self.config.bound(req).send().await?;
+        let response = self.http.config.bound(req).send().await?;
 
         let status = response.status();
         if !status.is_success() {

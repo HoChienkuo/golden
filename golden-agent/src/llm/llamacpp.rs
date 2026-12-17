@@ -41,7 +41,29 @@ impl LlamaCppLlm {
         Self(OpenAiLlm::new(base_url, api_key))
     }
 
-    /// Replaces the HTTP reliability settings, rebuilding the underlying client.
+    /// Uses the supplied client for chat, SSE streams and model listings.
+    /// Cloning the client lets multiple providers share its connection pool.
+    ///
+    /// In either builder order, the client controls connection settings and may
+    /// limit streams. [`HttpConfig::timeout`] applies only to non-streaming requests.
+    ///
+    /// ```
+    /// use golden_agent::{LlamaCppLlm, reqwest};
+    /// use std::time::Duration;
+    ///
+    /// let client = reqwest::Client::builder()
+    ///     .connect_timeout(Duration::from_secs(10))
+    ///     .build()?;
+    /// let llm = LlamaCppLlm::new("http://localhost:8080/v1").with_http_client(client);
+    /// # Ok::<(), reqwest::Error>(())
+    /// ```
+    pub fn with_http_client(self, client: reqwest::Client) -> Self {
+        Self(self.0.with_http_client(client))
+    }
+
+    /// Updates HTTP settings while preserving any client supplied via
+    /// [`with_http_client`](Self::with_http_client).
+    /// [`HttpConfig::connect_timeout`] only configures the built-in client.
     pub fn with_http_config(self, config: HttpConfig) -> Self {
         Self(self.0.with_http_config(config))
     }

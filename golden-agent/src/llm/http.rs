@@ -4,7 +4,13 @@ use std::time::Duration;
 
 /// HTTP transport settings shared by every provider.
 ///
-/// The defaults impose no timeout, matching the underlying `reqwest` client.
+/// Use [`with_http_client`](crate::DeepSeekLlm::with_http_client) on any provider
+/// to configure proxies, DNS, TLS, pooling and connection timeouts externally.
+/// Calling `with_http_config` before or after injection has the same effect.
+///
+/// The defaults impose no timeout. With an injected client, only `timeout`
+/// applies, overriding the client's total timeout for non-streaming requests
+/// when set. Client timeouts can still limit streams.
 ///
 /// ```
 /// use std::time::Duration;
@@ -16,6 +22,11 @@ use std::time::Duration;
 ///     .connect_timeout(Duration::from_secs(10));
 ///
 /// let llm = DeepSeekLlm::new("api-key").with_http_config(config);
+///
+/// // Keep the 60-second non-streaming timeout, but let the client manage connections.
+/// let client = golden_agent::reqwest::Client::new();
+/// let llm = llm.with_http_client(client.clone());
+/// let local = golden_agent::OllamaLlm::new().with_http_client(client);
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct HttpConfig {
@@ -26,6 +37,7 @@ pub struct HttpConfig {
     /// [`connect_timeout`](Self::connect_timeout) to bound their connection.
     pub timeout: Option<Duration>,
     /// A timeout applied while establishing a connection, for every request.
+    /// Ignored when a client is injected.
     pub connect_timeout: Option<Duration>,
 }
 
@@ -62,5 +74,46 @@ impl HttpConfig {
             Some(timeout) => builder.timeout(timeout),
             None => builder,
         }
+    }
+}
+
+/// Keeps application-owned clients intact when request settings change.
+#[derive(Clone, Default)]
+pub(crate) struct HttpTransport {
+    pub(crate) client: reqwest::Client,
+    pub(crate) config: HttpConfig,
+    injected: bool,
+}
+
+impl HttpTransport {
+    pub(crate) fn set_client(&mut self, client: reqwest::Client) {
+        self.client = client;
+        self.injected = true;
+    }
+
+    pub(crate) fn set_config(&mut self, config: HttpConfig) {
+        if !self.injected {
+            self.client = config.build_client();
+        }
+        self.config = config;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_transport_has_no_timeouts() {
+        let http = HttpTransport::default();
+        assert!(!http.injected);
+        assert_eq!(http.config.connect_timeout, None);
+        assert_eq!(http.config.timeout, None);
+        let request = http
+            .config
+            .bound(http.client.get("http://localhost"))
+            .build()
+            .unwrap();
+        assert!(request.timeout().is_none());
     }
 }

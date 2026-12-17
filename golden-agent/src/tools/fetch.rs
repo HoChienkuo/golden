@@ -30,12 +30,39 @@ impl FetchTool {
     /// Creates the tool with a client that does not follow redirects itself, so
     /// that every hop can be checked for an allowed scheme.
     pub fn new() -> Self {
-        Self {
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("default client configuration is valid"),
-        }
+        Self::from_builder(reqwest::Client::builder())
+            .expect("default client configuration is valid")
+    }
+
+    /// Builds a dedicated client, disabling automatic redirects so each hop
+    /// is checked. Per-hop request timeouts and response limits still apply.
+    /// Use a trusted builder without credentials. HTTP(S) scheme checks do
+    /// not block private addresses or constrain DNS and proxy routing.
+    ///
+    /// The tool follows up to 10 redirects. Each hop defaults to a 30-second
+    /// timeout, with a maximum of 120 seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Request`] if the client cannot be built.
+    ///
+    /// ```
+    /// use golden_agent::{FetchTool, reqwest};
+    /// use std::time::Duration;
+    ///
+    /// let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
+    /// let tool = FetchTool::new().with_http_client_builder(builder)?;
+    /// # Ok::<(), golden_agent::Error>(())
+    /// ```
+    pub fn with_http_client_builder(self, builder: reqwest::ClientBuilder) -> Result<Self, Error> {
+        Self::from_builder(builder)
+    }
+
+    fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, Error> {
+        let client = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self { client })
     }
 }
 
@@ -616,12 +643,13 @@ mod tests {
     async fn call(args: Value) -> Result<Value, String> {
         // The tests talk to a local server, so they must not go through an
         // ambient proxy (which would reject the loopback address).
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .build()
-            .expect("default client configuration is valid");
-        let tool = FetchTool { client };
+        let tool = FetchTool::new()
+            .with_http_client_builder(
+                reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::limited(20)),
+            )
+            .unwrap();
         match tool.call(args).await {
             Ok(text) => Ok(serde_json::from_str(&text).expect("tool result is JSON")),
             Err(Error::Tool { message, .. }) => Err(message),
@@ -669,6 +697,25 @@ mod tests {
         assert_eq!(result["status"], 200);
         assert_eq!(result["url"], format!("http://{address}/final"));
         assert_eq!(result["content"], "arrived");
+    }
+
+    #[tokio::test]
+    async fn custom_builder_cannot_follow_unchecked_redirects() {
+        let address = spawn_server(vec![
+            "HTTP/1.1 302 Found\r\nLocation: ftp://example.org/file\r\nContent-Length: 0\r\n\r\n"
+                .to_owned(),
+        ])
+        .await;
+        let message = call(json!({"url": format!("http://{address}/")}))
+            .await
+            .unwrap_err();
+        assert!(message.contains("only http and https"));
+        assert!(
+            call(json!({"url":"http://localhost", "timeout_ms":120001}))
+                .await
+                .unwrap_err()
+                .contains("at most")
+        );
     }
 
     #[tokio::test]

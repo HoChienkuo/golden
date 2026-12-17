@@ -13,6 +13,14 @@ pub mod store;
 pub mod tool;
 mod tools;
 
+/// The HTTP client version used by providers and FetchTool.
+///
+/// Import `golden_agent::reqwest` to use the same client type as the providers.
+/// To enable extra features, depend on the same reqwest 0.12 release with
+/// `default-features = false` and the desired features. Cargo combines features
+/// for the same resolved package. See [`HttpConfig`] for a shared-client example.
+pub use reqwest;
+
 pub use tools::{
     CopyPathTool, CreateDirectoryTool, DeletePathTool, EditFileTool, FetchTool, FindPathTool,
     GrepTool, ListDirectoryTool, MovePathTool, ReadFileTool, TerminalTool, WriteFileTool,

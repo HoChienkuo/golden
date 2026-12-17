@@ -10,7 +10,7 @@ use crate::error::{ApiErrorBody, Error};
 use crate::llm::chat::{
     ChatEvent, ChatModel, ChatRequest, ChatResponse, ChatStream, ContentPart, PartialToolCall,
 };
-use crate::llm::http::HttpConfig;
+use crate::llm::http::{HttpConfig, HttpTransport};
 use crate::llm::models::{ModelCatalog, ModelInfo};
 
 use super::response::MessagesResponse;
@@ -30,21 +30,18 @@ const DEFAULT_MAX_TOKENS: u32 = 4096;
 /// See <https://platform.claude.com/docs/en/api/messages>.
 #[derive(Clone)]
 pub struct AnthropicLlm {
-    http: reqwest::Client,
+    http: HttpTransport,
     api_key: String,
     base_url: String,
-    config: HttpConfig,
 }
 
 impl AnthropicLlm {
     /// Constructs a client with an explicit API key.
     pub fn new(api_key: impl Into<String>) -> Self {
-        let config = HttpConfig::default();
         Self {
-            http: config.build_client(),
+            http: HttpTransport::default(),
             api_key: api_key.into(),
             base_url: BASE_URL.to_string(),
-            config,
         }
     }
 
@@ -54,10 +51,32 @@ impl AnthropicLlm {
         Self::new(key)
     }
 
-    /// Replaces the HTTP reliability settings, rebuilding the underlying client.
+    /// Uses the supplied client for chat, SSE streams and model listings.
+    /// Cloning the client lets multiple providers share its connection pool.
+    ///
+    /// In either builder order, the client controls connection settings and may
+    /// limit streams. [`HttpConfig::timeout`] applies only to non-streaming requests.
+    ///
+    /// ```
+    /// use golden_agent::{AnthropicLlm, reqwest};
+    /// use std::time::Duration;
+    ///
+    /// let client = reqwest::Client::builder()
+    ///     .connect_timeout(Duration::from_secs(10))
+    ///     .build()?;
+    /// let llm = AnthropicLlm::new("api-key").with_http_client(client);
+    /// # Ok::<(), reqwest::Error>(())
+    /// ```
+    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
+        self.http.set_client(client);
+        self
+    }
+
+    /// Updates HTTP settings while preserving any client supplied via
+    /// [`with_http_client`](Self::with_http_client).
+    /// [`HttpConfig::connect_timeout`] only configures the built-in client.
     pub fn with_http_config(mut self, config: HttpConfig) -> Self {
-        self.http = config.build_client();
-        self.config = config;
+        self.http.set_config(config);
         self
     }
 
@@ -74,6 +93,7 @@ impl AnthropicLlm {
         loop {
             let mut request = self
                 .http
+                .client
                 .get(self.models_endpoint())
                 .header("x-api-key", &self.api_key)
                 .header("anthropic-version", MESSAGES_API_VERSION)
@@ -82,7 +102,7 @@ impl AnthropicLlm {
                 request = request.query(&[("after_id", cursor)]);
             }
 
-            let response = self.config.bound(request).send().await?;
+            let response = self.http.config.bound(request).send().await?;
             let status = response.status();
             if !status.is_success() {
                 let body = response.json::<ApiErrorBody>().await.ok();
@@ -131,9 +151,11 @@ impl ChatModel for AnthropicLlm {
         let body = translate::build_request(request, false, DEFAULT_MAX_TOKENS)?;
 
         let response = self
+            .http
             .config
             .bound(
                 self.http
+                    .client
                     .post(self.endpoint())
                     .header("x-api-key", &self.api_key)
                     .header("anthropic-version", MESSAGES_API_VERSION)
@@ -155,7 +177,7 @@ impl ChatModel for AnthropicLlm {
     fn chat_stream(&self, request: &ChatRequest) -> ChatStream<'_> {
         let body = translate::build_request(request, true, DEFAULT_MAX_TOKENS);
 
-        let http = self.http.clone();
+        let http = self.http.client.clone();
         let api_key = self.api_key.clone();
         let url = self.endpoint();
 
@@ -529,6 +551,25 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn injected_https_only_policy_applies_to_all_endpoints() {
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .build()
+            .unwrap();
+        let mut llm = AnthropicLlm::new("test")
+            .with_http_client(client)
+            .with_http_config(HttpConfig::new());
+        llm.base_url = "http://127.0.0.1:1".into();
+        let request = ChatRequest::new("test").add_message(crate::Message::user("hello"));
+        assert!(matches!(llm.list_models().await, Err(Error::Request(e)) if e.is_builder()));
+        assert!(matches!(llm.chat(&request).await, Err(Error::Request(e)) if e.is_builder()));
+        assert!(
+            matches!(llm.chat_stream(&request).next().await, Some(Err(Error::Request(e))) if e.is_builder())
+        );
+    }
 
     #[test]
     fn model_page_preserves_pagination_and_metadata() {
