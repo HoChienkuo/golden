@@ -65,7 +65,7 @@ pub(crate) fn build_request(
             .tool_choice
             .as_ref()
             .filter(|choice| !request.tools.is_empty() || **choice != ToolChoice::None)
-            .map(translate_tool_choice),
+            .map(|choice| translate_tool_choice(choice, request.parallel_tool_calls)),
         stop_sequences: request.stop.clone(),
         stream: stream.then_some(true),
         speed: (request.inference_speed == Some(InferenceSpeed::Fast)).then_some(Speed::Fast),
@@ -290,13 +290,25 @@ fn tool_result_content(message: &Message) -> Vec<ContentBlock> {
     }]
 }
 
-/// Translates a neutral tool choice into Anthropic's.
-fn translate_tool_choice(choice: &ToolChoice) -> AnthropicToolChoice {
+/// Translates a neutral tool choice into Anthropic's, folding
+/// `parallel_tool_calls: false` into `disable_parallel_tool_use`.
+fn translate_tool_choice(
+    choice: &ToolChoice,
+    parallel_tool_calls: Option<bool>,
+) -> AnthropicToolChoice {
+    let disable = parallel_tool_calls.map(|allow| !allow);
     match choice {
         ToolChoice::None => AnthropicToolChoice::None,
-        ToolChoice::Auto => AnthropicToolChoice::Auto,
-        ToolChoice::Required => AnthropicToolChoice::Any,
-        ToolChoice::Tool(name) => AnthropicToolChoice::Tool { name: name.clone() },
+        ToolChoice::Auto => AnthropicToolChoice::Auto {
+            disable_parallel_tool_use: disable,
+        },
+        ToolChoice::Required => AnthropicToolChoice::Any {
+            disable_parallel_tool_use: disable,
+        },
+        ToolChoice::Tool(name) => AnthropicToolChoice::Tool {
+            name: name.clone(),
+            disable_parallel_tool_use: disable,
+        },
     }
 }
 
@@ -325,6 +337,14 @@ mod tests {
         serde_json::to_value(build_request(request, false, 4096).unwrap()).unwrap()
     }
 
+    fn tool_spec() -> crate::tool::ToolSpec {
+        crate::tool::ToolSpec::new(
+            "lookup",
+            "Look up a value.",
+            serde_json::json!({"type": "object", "properties": {}}),
+        )
+    }
+
     #[test]
     fn tool_free_request_omits_both_tool_fields() {
         let request = ChatRequest::new("mock")
@@ -333,6 +353,33 @@ mod tests {
         let wire = request_body(&request);
         assert!(wire.get("tools").is_none());
         assert!(wire.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn parallel_tool_calls_false_disables_parallel_tool_use() {
+        let request = ChatRequest::new("mock")
+            .add_message(Message::user("hi"))
+            .tools([tool_spec()])
+            .tool_choice(ToolChoice::Auto)
+            .parallel_tool_calls(false);
+        let wire = request_body(&request);
+        assert_eq!(wire["tool_choice"]["type"], "auto");
+        assert_eq!(wire["tool_choice"]["disable_parallel_tool_use"], true);
+    }
+
+    #[test]
+    fn parallel_tool_calls_default_leaves_tool_choice_untouched() {
+        let request = ChatRequest::new("mock")
+            .add_message(Message::user("hi"))
+            .tools([tool_spec()])
+            .tool_choice(ToolChoice::Auto);
+        let wire = request_body(&request);
+        assert_eq!(wire["tool_choice"]["type"], "auto");
+        assert!(
+            wire["tool_choice"]
+                .get("disable_parallel_tool_use")
+                .is_none()
+        );
     }
 
     #[test]

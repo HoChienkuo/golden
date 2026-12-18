@@ -646,6 +646,11 @@ pub struct ChatRequest {
     pub tools: Vec<ToolSpec>,
     /// Controls which tool the model may call.
     pub tool_choice: Option<ToolChoice>,
+    /// Whether the model may call multiple tools in a single turn.
+    ///
+    /// `None` leaves the provider default untouched. Providers without an
+    /// equivalent switch omit the setting.
+    pub parallel_tool_calls: Option<bool>,
     /// Sampling temperature.
     pub temperature: Option<f32>,
     /// Nucleus sampling.
@@ -674,6 +679,7 @@ impl ChatRequest {
             messages: Vec::new(),
             tools: Vec::new(),
             tool_choice: None,
+            parallel_tool_calls: None,
             temperature: None,
             top_p: None,
             max_tokens: None,
@@ -705,6 +711,12 @@ impl ChatRequest {
     /// Sets the tool choice.
     pub fn tool_choice(mut self, choice: ToolChoice) -> Self {
         self.tool_choice = Some(choice);
+        self
+    }
+
+    /// Sets whether the model may call multiple tools in a single turn.
+    pub fn parallel_tool_calls(mut self, value: bool) -> Self {
+        self.parallel_tool_calls = Some(value);
         self
     }
 

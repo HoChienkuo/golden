@@ -556,6 +556,51 @@ impl crate::Tool for OrderedTool {
 }
 
 #[tokio::test]
+async fn parallel_tool_calls_reaches_the_model_on_both_paths() {
+    struct Recording(Arc<Mutex<Vec<Option<bool>>>>);
+    #[async_trait]
+    impl ChatModel for Recording {
+        async fn chat(&self, request: &ChatRequest) -> Result<ChatResponse, Error> {
+            self.0.lock().unwrap().push(request.parallel_tool_calls);
+            Ok(ChatResponse {
+                id: "mock".into(),
+                model: "mock".into(),
+                message: Message::assistant("done"),
+                finish_reason: None,
+                usage: Some(usage()),
+                inference_speed: None,
+            })
+        }
+        fn chat_stream(&self, request: &ChatRequest) -> ChatStream<'_> {
+            self.0.lock().unwrap().push(request.parallel_tool_calls);
+            Box::pin(futures_util::stream::iter([
+                Ok(ChatEvent::Text("done".into())),
+                Ok(ChatEvent::Usage(usage())),
+            ]))
+        }
+    }
+
+    for streaming in [false, true] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let agent = Agent::builder()
+            .model(Recording(seen.clone()))
+            .request(ChatRequest::new("mock").parallel_tool_calls(false))
+            .tools(ToolSet::new().with_tool(CountingTool(Arc::default())))
+            .build()
+            .unwrap();
+        if streaming {
+            let mut stream = agent.stream(Message::user("go"));
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+        } else {
+            agent.invoke(Message::user("go")).await.unwrap();
+        }
+        assert_eq!(seen.lock().unwrap().as_slice(), &[Some(false)]);
+    }
+}
+
+#[tokio::test]
 async fn parallel_results_stream_live_but_reach_the_model_in_call_order() {
     let calls: Vec<_> = (1..=2)
         .map(|n| ToolCall {

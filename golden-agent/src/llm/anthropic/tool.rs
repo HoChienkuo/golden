@@ -29,19 +29,44 @@ impl FromToolSpec for Tool {
 
 /// How the model should use the provided tools.
 ///
-/// Anthropic's `tool_choice` uses `auto`, `any`, `tool` and `none`.
+/// Anthropic's `tool_choice` uses `auto`, `any`, `tool` and `none`, and accepts
+/// an optional `disable_parallel_tool_use` switch alongside them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolChoice {
     /// The model decides whether to call a tool.
-    Auto,
+    Auto {
+        /// Whether the model must stop after a single tool call.
+        #[serde(
+            rename = "disable_parallel_tool_use",
+            skip_serializing_if = "is_false_or_none"
+        )]
+        disable_parallel_tool_use: Option<bool>,
+    },
     /// The model must call one or more tools.
-    Any,
+    Any {
+        /// Whether the model must stop after a single tool call.
+        #[serde(
+            rename = "disable_parallel_tool_use",
+            skip_serializing_if = "is_false_or_none"
+        )]
+        disable_parallel_tool_use: Option<bool>,
+    },
     /// The model must not call any tool.
     None,
     /// The model must call the named tool.
     Tool {
         /// The name of the tool to call.
         name: String,
+        /// Whether the model must stop after a single tool call.
+        #[serde(
+            rename = "disable_parallel_tool_use",
+            skip_serializing_if = "is_false_or_none"
+        )]
+        disable_parallel_tool_use: Option<bool>,
     },
+}
+
+fn is_false_or_none(value: &Option<bool>) -> bool {
+    !matches!(value, Some(true))
 }

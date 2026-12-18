@@ -29,6 +29,7 @@ pub(crate) fn to_wire_request(
         .as_ref()
         .filter(|choice| !request.tools.is_empty() || **choice != ToolChoice::None)
         .map(to_wire_tool_choice);
+    wire.parallel_tool_calls = request.parallel_tool_calls;
     wire.temperature = request.temperature;
     wire.top_p = request.top_p;
     wire.max_completion_tokens = request.max_tokens;
@@ -340,6 +341,19 @@ mod tests {
         let wire = body(&request);
         assert!(wire.get("tools").is_none());
         assert!(wire.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn parallel_tool_calls_is_forwarded_when_set() {
+        for value in [true, false] {
+            let body = body(&request().parallel_tool_calls(value));
+            assert_eq!(body["parallel_tool_calls"], value);
+        }
+    }
+
+    #[test]
+    fn parallel_tool_calls_unset_is_omitted() {
+        assert!(body(&request()).get("parallel_tool_calls").is_none());
     }
 
     #[test]
