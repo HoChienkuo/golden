@@ -92,3 +92,49 @@ fn rejects_an_application_state_with_the_wrong_type() {
     assert!(matches!(error, ApplicationError::StateTypeMismatch { .. }));
     assert!(error.to_string().contains("AppState"));
 }
+
+#[derive(serde::Deserialize)]
+struct Filters {
+    category: String,
+}
+
+#[golden_boot::put_mapping("/teams/{team}/articles/{id}")]
+async fn update_article(
+    #[request_body] title: String,
+    #[path_variable] id: u64,
+    State(state): State<AppState>,
+    #[request_query] filters: Filters,
+    #[request_header(name = golden_boot::header::IF_MATCH)] revision: u32,
+    #[path_variable] team: String,
+    #[request_param(default = 1)] page: u32,
+) -> String {
+    state.counter.fetch_add(1, Ordering::SeqCst);
+    format!(
+        "{}:{team}:{id}:{}:{page}:{revision}:{title}",
+        state.application_name, filters.category
+    )
+}
+
+#[tokio::test]
+async fn combines_all_sources_with_state_and_skips_handler_on_rejection() {
+    let state = app_state();
+    let app = create_router(&state).unwrap();
+    for (revision, status) in [("bad", 400), ("9", 200)] {
+        let request = golden_boot::Request::put("/teams/rust/articles/42?category=web&page=3")
+            .header("if-match", revision)
+            .header("content-type", "application/json")
+            .body(Body::from(r#""Intro""#))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status);
+        if status == 200 {
+            assert_eq!(
+                to_bytes(response.into_body(), 1024).await.unwrap(),
+                "golden:rust:42:web:3:9:Intro"
+            );
+        } else {
+            assert_eq!(state.counter.load(Ordering::SeqCst), 0);
+        }
+    }
+    assert_eq!(state.counter.load(Ordering::SeqCst), 1);
+}

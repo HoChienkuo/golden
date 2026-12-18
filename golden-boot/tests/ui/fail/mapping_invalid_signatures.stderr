@@ -1,0 +1,41 @@
+error: expected a single `rejection = ErrorType`
+ --> tests/ui/fail/mapping_invalid_signatures.rs:3:39
+  |
+3 | #[get_mapping("/", rejection = Error, rejection = Error)]
+  |                                       ^^^^^^^^^
+
+error: `#[request_header]` requires `name = HeaderName`
+ --> tests/ui/fail/mapping_invalid_signatures.rs:7:30
+  |
+7 | async fn missing_header_name(#[request_header()] token: String) {}
+  |                              ^^^^^^^^^^^^^^^^^^^
+
+error: duplicate `name` option
+  --> tests/ui/fail/mapping_invalid_signatures.rs:10:53
+   |
+10 | async fn repeated_name(#[path_variable(name = "id", name = "key")] id: u32) {}
+   |                                                     ^^^^
+
+error: duplicate `default` option
+  --> tests/ui/fail/mapping_invalid_signatures.rs:13:56
+   |
+13 | async fn repeated_default(#[request_param(default = 1, default = 2)] page: u32) {}
+   |                                                        ^^^^^^^
+
+error: unsupported request_param option; expected `name` or `default`
+  --> tests/ui/fail/mapping_invalid_signatures.rs:16:41
+   |
+16 | async fn unknown_option(#[request_param(optional)] page: u32) {}
+   |                                         ^^^^^^^^
+
+error: a mapping handler can contain at most one State extractor
+  --> tests/ui/fail/mapping_invalid_signatures.rs:19:52
+   |
+19 | async fn two_states(a: golden_boot::State<u32>, b: golden_boot::State<u32>) {}
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^
+
+error: mapping handler cannot declare generic parameters
+  --> tests/ui/fail/mapping_invalid_signatures.rs:22:17
+   |
+22 | async fn generic<T>(#[request_param] value: T) {}
+   |                 ^^^

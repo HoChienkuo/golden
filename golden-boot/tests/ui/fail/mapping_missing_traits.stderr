@@ -1,0 +1,68 @@
+error[E0277]: the trait bound `NotDeserializable: serde::de::DeserializeOwned` is not satisfied
+ --> tests/ui/fail/mapping_missing_traits.rs:5:1
+  |
+5 | #[post_mapping("/body")]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+  |
+help: the trait `for<'de> golden_boot::__private::serde::Deserialize<'de>` is not implemented for `NotDeserializable`
+ --> tests/ui/fail/mapping_missing_traits.rs:3:1
+  |
+3 | struct NotDeserializable;
+  | ^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: the following other types implement trait `golden_boot::__private::serde::Deserialize<'de>`:
+            &'a [u8]
+            &'a serde_json::raw::RawValue
+            &'a std::path::Path
+            &'a str
+            ()
+            (T,)
+            (T0, T1)
+            (T0, T1, T2)
+          and $N others
+  = note: required for `NotDeserializable` to implement `golden_boot::__private::serde::de::DeserializeOwned`
+note: required by a bound in `golden_boot::__private::extract::body`
+ --> $WORKSPACE/golden-kernel/src/request/extract.rs
+  |
+  | pub async fn body<T: DeserializeOwned>(request: Request) -> Result<T, RequestError> {
+  |                      ^^^^^^^^^^^^^^^^ required by this bound in `body`
+  = note: this error originates in the attribute macro `post_mapping` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `String: Validate` is not satisfied
+ --> tests/ui/fail/mapping_missing_traits.rs:8:1
+  |
+8 | #[post_mapping("/validate")]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Validate` is not implemented for `String`
+  |
+  = help: the following other types implement trait `Validate`:
+            &BTreeMap<K, V>
+            &HashMap<K, V, S>
+            &T
+            BTreeSet<T>
+            BinaryHeap<T>
+            HashSet<T>
+            LinkedList<T>
+            Vec<T>
+          and $N others
+note: required by a bound in `golden_boot::__private::extract::validate`
+ --> $WORKSPACE/golden-kernel/src/request/extract.rs
+  |
+  | pub fn validate(value: &impl validator::Validate) -> Result<(), RequestError> {
+  |                              ^^^^^^^^^^^^^^^^^^^ required by this bound in `validate`
+  = note: this error originates in the attribute macro `post_mapping` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `?` couldn't convert the error to `NoConversion`
+  --> tests/ui/fail/mapping_missing_traits.rs:19:55
+   |
+19 | #[get_mapping("/conversion", rejection = NoConversion)]
+   | ------------------------------------------------------^
+   | |                                                     |
+   | |                                                     the trait `From<RequestError>` is not implemented for `NoConversion`
+   | this can't be annotated with `?` because it has type `Result<_, RequestError>`
+   |
+note: `NoConversion` needs to implement `From<RequestError>`
+  --> tests/ui/fail/mapping_missing_traits.rs:11:1
+   |
+11 | struct NoConversion;
+   | ^^^^^^^^^^^^^^^^^^^
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+   = note: this error originates in the attribute macro `get_mapping` (in Nightly builds, run with -Z macro-backtrace for more info)

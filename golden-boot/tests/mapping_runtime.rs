@@ -326,3 +326,75 @@ async fn query_parameters_allow_a_native_body_extractor() {
         .unwrap();
     assert_eq!(response_text(response).await, "hello world");
 }
+
+#[tokio::test]
+async fn explicit_page_overrides_default_and_absent_options_are_none() {
+    let response = create_router(&())
+        .unwrap()
+        .oneshot(
+            Request::get("/articles/12?page=4")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response_text(response).await,
+        "id=12;page=4;search=none;authorization=none"
+    );
+}
+
+#[tokio::test]
+async fn distinguishes_query_deserialization_from_validation() {
+    let app = create_router(&()).unwrap();
+    for (query, status, message) in [
+        ("size=1", StatusCode::OK, "1"),
+        ("size=100", StatusCode::OK, "100"),
+        (
+            "size=101",
+            StatusCode::BAD_REQUEST,
+            "request validation failed",
+        ),
+        (
+            "size=bad",
+            StatusCode::BAD_REQUEST,
+            "failed to extract query parameters",
+        ),
+        (
+            "",
+            StatusCode::BAD_REQUEST,
+            "failed to extract query parameters",
+        ),
+    ] {
+        let request = Request::get(format!("/pages?{query}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status, "{query}");
+        let text = response_text(response).await;
+        assert!(text.starts_with(message), "{query}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn rejects_invalid_json_shape_and_content_type_before_calling_handler() {
+    let app = create_router(&()).unwrap();
+    for (mime, body) in [
+        ("application/json", "{}"),
+        ("application/json", r#"{"name":42}"#),
+        ("text/plain", r#"{"name":"valid"}"#),
+    ] {
+        let request = Request::post("/articles/7")
+            .header(header::CONTENT_TYPE, mime)
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{mime}: {body}");
+        assert!(
+            response_text(response)
+                .await
+                .starts_with("invalid JSON request body")
+        );
+    }
+}
