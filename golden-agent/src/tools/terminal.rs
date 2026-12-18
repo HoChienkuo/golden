@@ -11,7 +11,7 @@ pub use shell::Shell;
 use tokio::io::AsyncReadExt;
 
 use super::workspace::{Workspace, error, validate_relative};
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "terminal";
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -71,13 +71,13 @@ impl Tool for TerminalTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         let args = crate::tool::parse_arguments(NAME, args)?;
         run(self.workspace.root(), args, self.shell).await
     }
 }
 
-async fn run(root: &Path, args: Arguments, shell: Shell) -> Result<String, Error> {
+async fn run(root: &Path, args: Arguments, shell: Shell) -> Result<String, ToolError> {
     if args.command.trim().is_empty() {
         return Err(error(NAME, "command must not be empty"));
     }

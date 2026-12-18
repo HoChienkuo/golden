@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, require_missing};
 use super::workspace::{Workspace, error};
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "move_path";
 
@@ -43,12 +43,12 @@ impl Tool for MovePathTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         self.workspace.mutate(args, move_path).await
     }
 }
 
-fn move_path(root: &Path, args: Arguments) -> Result<String, Error> {
+fn move_path(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let source = path_for_mutation(root, &args.source, NAME)?;
     let destination = path_for_mutation(root, &args.destination, NAME)?;
     let metadata = fs::symlink_metadata(&source).map_err(|err| error(NAME, err))?;

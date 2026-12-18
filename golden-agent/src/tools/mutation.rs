@@ -5,14 +5,14 @@ use std::path::{Component, Path, PathBuf};
 use tempfile::NamedTempFile;
 
 use super::workspace::{error, resolve, validate_relative};
-use crate::Error;
+use crate::ToolError;
 
 /// Resolves the existing prefix of a mutation path, rejecting symbolic links.
 pub(super) fn path_for_mutation(
     root: &Path,
     path: &Path,
     tool: &'static str,
-) -> Result<PathBuf, Error> {
+) -> Result<PathBuf, ToolError> {
     validate_relative(path, tool)?;
     let mut parts = path.components().filter_map(|part| match part {
         Component::Normal(name) => Some(name),
@@ -59,7 +59,7 @@ pub(super) fn path_for_mutation(
     Ok(resolved)
 }
 
-pub(super) fn require_missing(path: &Path, tool: &str) -> Result<(), Error> {
+pub(super) fn require_missing(path: &Path, tool: &str) -> Result<(), ToolError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Err(error(tool, "destination already exists")),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -72,7 +72,7 @@ pub(super) fn write_text(
     content: &str,
     existing: Option<Metadata>,
     tool: &str,
-) -> Result<(), Error> {
+) -> Result<(), ToolError> {
     let mut temporary = temporary_file(path, tool)?;
     temporary
         .write_all(content.as_bytes())
@@ -93,7 +93,7 @@ pub(super) fn write_text(
     Ok(())
 }
 
-pub(super) fn temporary_file(path: &Path, tool: &str) -> Result<NamedTempFile, Error> {
+pub(super) fn temporary_file(path: &Path, tool: &str) -> Result<NamedTempFile, ToolError> {
     NamedTempFile::new_in(path.parent().expect("mutation path has a parent"))
         .map_err(|err| error(tool, err))
 }

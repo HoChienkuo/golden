@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::mutation::path_for_mutation;
 use super::workspace::{Workspace, error};
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "delete_path";
 
@@ -44,12 +44,12 @@ impl Tool for DeletePathTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         self.workspace.mutate(args, delete_path).await
     }
 }
 
-fn delete_path(root: &Path, args: Arguments) -> Result<String, Error> {
+fn delete_path(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let path = path_for_mutation(root, &args.path, NAME)?;
     let metadata = fs::symlink_metadata(&path).map_err(|err| error(NAME, err))?;
     let result = if metadata.is_file() {

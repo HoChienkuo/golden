@@ -1,3 +1,4 @@
+use golden_kernel::tool::ToolError;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -96,6 +97,31 @@ pub enum Error {
         /// The error message.
         message: String,
     },
+}
+
+/// Maps a contract-level [`ToolError`] onto the matching aggregate variant, so
+/// existing handlers keep seeing [`Error::Tool`] and [`Error::DuplicateTool`].
+impl From<ToolError> for Error {
+    fn from(error: ToolError) -> Self {
+        match error {
+            ToolError::Duplicate { name } => Self::DuplicateTool {
+                name: name.into_owned(),
+            },
+            ToolError::Execution { name, message }
+            | ToolError::InvalidArguments { name, message } => Self::Tool {
+                name: name.into_owned(),
+                message,
+            },
+            ToolError::Other { name, source } => Self::Tool {
+                name: name.into_owned(),
+                message: source.to_string(),
+            },
+            _ => Self::Tool {
+                name: String::from("tool"),
+                message: error.to_string(),
+            },
+        }
+    }
 }
 
 /// The OpenAI-style error response body.

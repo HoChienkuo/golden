@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, write_text};
 use super::workspace::{Workspace, error};
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "write_file";
 
@@ -44,12 +44,12 @@ impl Tool for WriteFileTool {
         ToolSpec::builtin::<Arguments>(NAME, "Write a UTF-8 file. The parent directory must exist.")
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         self.workspace.mutate(args, write_file).await
     }
 }
 
-fn write_file(root: &Path, args: Arguments) -> Result<String, Error> {
+fn write_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let path = path_for_mutation(root, &args.path, NAME)?;
     let existing = match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() && args.overwrite => Some(metadata),

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::workspace::error;
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "fetch";
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -85,13 +85,13 @@ impl Tool for FetchTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         let args = crate::tool::parse_arguments(NAME, args)?;
         fetch(&self.client, args).await
     }
 }
 
-async fn fetch(client: &reqwest::Client, args: Arguments) -> Result<String, Error> {
+async fn fetch(client: &reqwest::Client, args: Arguments) -> Result<String, ToolError> {
     let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     if timeout_ms > MAX_TIMEOUT_MS {
         return Err(error(
@@ -204,7 +204,7 @@ async fn fetch(client: &reqwest::Client, args: Arguments) -> Result<String, Erro
     .to_string())
 }
 
-fn check_scheme(url: &str) -> Result<(), Error> {
+fn check_scheme(url: &str) -> Result<(), ToolError> {
     let lowered = url.to_ascii_lowercase();
     if lowered.starts_with("http://") || lowered.starts_with("https://") {
         Ok(())
@@ -641,7 +641,7 @@ mod tests {
             .unwrap();
         match tool.call(args).await {
             Ok(text) => Ok(serde_json::from_str(&text).expect("tool result is JSON")),
-            Err(Error::Tool { message, .. }) => Err(message),
+            Err(ToolError::Execution { message, .. }) => Err(message),
             Err(err) => panic!("unexpected error variant: {err:?}"),
         }
     }

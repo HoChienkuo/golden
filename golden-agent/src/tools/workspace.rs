@@ -5,7 +5,7 @@ use ignore::{Walk, WalkBuilder};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::Error;
+use crate::ToolError;
 
 static MUTATIONS: Mutex<()> = Mutex::new(());
 
@@ -15,7 +15,7 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
-    pub(super) fn new(root: &Path, tool: &'static str) -> Result<Self, Error> {
+    pub(super) fn new(root: &Path, tool: &'static str) -> Result<Self, ToolError> {
         let root = root.canonicalize().map_err(|err| error(tool, err))?;
         if !root.is_dir() {
             return Err(error(tool, "workspace root must be a directory"));
@@ -33,16 +33,16 @@ impl Workspace {
     pub(super) async fn run<A: DeserializeOwned + Send + 'static>(
         &self,
         args: Value,
-        operation: fn(&Path, A) -> Result<String, Error>,
-    ) -> Result<String, Error> {
+        operation: fn(&Path, A) -> Result<String, ToolError>,
+    ) -> Result<String, ToolError> {
         self.run_operation(args, operation).await
     }
 
     pub(super) async fn mutate<A: DeserializeOwned + Send + 'static>(
         &self,
         args: Value,
-        operation: fn(&Path, A) -> Result<String, Error>,
-    ) -> Result<String, Error> {
+        operation: fn(&Path, A) -> Result<String, ToolError>,
+    ) -> Result<String, ToolError> {
         let tool = self.tool;
         self.run_operation(args, move |root, args| {
             let _guard = MUTATIONS.lock().map_err(|err| error(tool, err))?;
@@ -54,8 +54,8 @@ impl Workspace {
     async fn run_operation<A: DeserializeOwned + Send + 'static>(
         &self,
         args: Value,
-        operation: impl FnOnce(&Path, A) -> Result<String, Error> + Send + 'static,
-    ) -> Result<String, Error> {
+        operation: impl FnOnce(&Path, A) -> Result<String, ToolError> + Send + 'static,
+    ) -> Result<String, ToolError> {
         let root = Arc::clone(&self.root);
         let tool = self.tool;
         let args = crate::tool::parse_arguments(tool, args)?;
@@ -65,7 +65,7 @@ impl Workspace {
     }
 }
 
-pub(super) fn resolve(root: &Path, path: &Path, tool: &'static str) -> Result<PathBuf, Error> {
+pub(super) fn resolve(root: &Path, path: &Path, tool: &'static str) -> Result<PathBuf, ToolError> {
     validate_relative(path, tool)?;
     let resolved = root
         .join(path)
@@ -77,7 +77,7 @@ pub(super) fn resolve(root: &Path, path: &Path, tool: &'static str) -> Result<Pa
     Ok(resolved)
 }
 
-pub(super) fn validate_relative(path: &Path, tool: &str) -> Result<(), Error> {
+pub(super) fn validate_relative(path: &Path, tool: &str) -> Result<(), ToolError> {
     if path
         .components()
         .any(|component| !matches!(component, Component::CurDir | Component::Normal(_)))
@@ -106,9 +106,6 @@ pub(super) fn walk(path: &Path) -> Walk {
         .build()
 }
 
-pub(super) fn error(tool: &str, message: impl std::fmt::Display) -> Error {
-    Error::Tool {
-        name: tool.to_owned(),
-        message: message.to_string(),
-    }
+pub(super) fn error(tool: &str, message: impl std::fmt::Display) -> ToolError {
+    ToolError::execution(tool.to_owned(), message)
 }

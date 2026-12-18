@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, require_missing, temporary_file};
 use super::workspace::{Workspace, error};
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "copy_path";
 
@@ -44,12 +44,12 @@ impl Tool for CopyPathTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         self.workspace.mutate(args, copy_path).await
     }
 }
 
-fn copy_path(root: &Path, args: Arguments) -> Result<String, Error> {
+fn copy_path(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let source = path_for_mutation(root, &args.source, NAME)?;
     let destination = path_for_mutation(root, &args.destination, NAME)?;
     if destination.starts_with(&source) {
@@ -76,7 +76,7 @@ fn copy_path(root: &Path, args: Arguments) -> Result<String, Error> {
     Ok(json!({ "source": args.source, "destination": args.destination }).to_string())
 }
 
-fn copy_directory(source: PathBuf, destination: &Path) -> Result<(), Error> {
+fn copy_directory(source: PathBuf, destination: &Path) -> Result<(), ToolError> {
     let mut pending = vec![(source, destination.to_path_buf())];
     while let Some((source, destination)) = pending.pop() {
         for entry in fs::read_dir(source).map_err(|err| error(NAME, err))? {
@@ -99,7 +99,7 @@ fn copy_directory(source: PathBuf, destination: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn copy_file(source: &Path, destination: &Path) -> Result<(), Error> {
+fn copy_file(source: &Path, destination: &Path) -> Result<(), ToolError> {
     let mut source = File::open(source).map_err(|err| error(NAME, err))?;
     let mut temporary = temporary_file(destination, NAME)?;
     io::copy(&mut source, &mut temporary).map_err(|err| error(NAME, err))?;

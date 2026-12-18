@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::workspace::{Workspace, error, resolve};
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "read_file";
 const MAX_LINES: usize = 200;
@@ -49,12 +49,12 @@ impl Tool for ReadFileTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         self.workspace.run(args, read_file).await
     }
 }
 
-fn read_file(root: &Path, args: Arguments) -> Result<String, Error> {
+fn read_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let start = args.start_line.unwrap_or(1);
     let end = args.end_line.unwrap_or(usize::MAX);
     if start == 0 || end < start {

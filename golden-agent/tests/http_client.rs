@@ -112,6 +112,9 @@ async fn fetch_uses_custom_builder_and_retains_timeout() {
     let result = tool
         .call(serde_json::json!({"url":url,"timeout_ms":75}))
         .await;
-    assert!(matches!(result, Err(Error::Tool { .. })));
+    assert!(matches!(
+        result,
+        Err(golden_agent::ToolError::Execution { .. })
+    ));
     task.await.unwrap();
 }

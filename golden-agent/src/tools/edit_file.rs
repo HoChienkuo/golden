@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, write_text};
 use super::workspace::{Workspace, error};
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "edit_file";
 
@@ -46,12 +46,12 @@ impl Tool for EditFileTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         self.workspace.mutate(args, edit_file).await
     }
 }
 
-fn edit_file(root: &Path, args: Arguments) -> Result<String, Error> {
+fn edit_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
     if args.old_text.is_empty() {
         return Err(error(NAME, "old_text must not be empty"));
     }

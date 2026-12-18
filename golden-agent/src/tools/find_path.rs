@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::workspace::{Workspace, error, relative_path, resolve, walk};
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "find_path";
 const MAX_RESULTS: usize = 200;
@@ -44,12 +44,12 @@ impl Tool for FindPathTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         self.workspace.run(args, find_path).await
     }
 }
 
-fn find_path(root: &Path, args: Arguments) -> Result<String, Error> {
+fn find_path(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let directory = resolve(root, &args.path, NAME)?;
     if !directory.is_dir() {
         return Err(error(NAME, "search path must be a directory"));

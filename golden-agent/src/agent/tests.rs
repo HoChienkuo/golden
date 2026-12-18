@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use crate::{
     Agent, AgentEvent, AgentState, ChatEvent, ChatModel, ChatRequest, ChatResponse, ChatStream,
     CheckpointMessage, Checkpointer, Context, DynamicPrompt, Error, InMemoryCheckpointer, Message,
-    Role, ThreadId, ToolCall, ToolSet, Usage,
+    Role, ThreadId, ToolCall, ToolError, ToolSet, Usage,
 };
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -174,7 +174,7 @@ impl crate::Tool for CalculateTool {
         .with_return_direct(true)
     }
 
-    async fn call(&self, args: serde_json::Value) -> Result<String, Error> {
+    async fn call(&self, args: serde_json::Value) -> Result<String, ToolError> {
         let result = args.get("result").cloned().unwrap_or_default();
         Ok(json!({ "result": result }).to_string())
     }
@@ -386,7 +386,7 @@ impl crate::Tool for CountingTool {
     fn spec(&self) -> crate::ToolSpec {
         CalculateTool.spec().with_return_direct(false)
     }
-    async fn call(&self, args: serde_json::Value) -> Result<String, Error> {
+    async fn call(&self, args: serde_json::Value) -> Result<String, ToolError> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         CalculateTool.call(args).await
     }
@@ -544,7 +544,7 @@ impl crate::Tool for OrderedTool {
     fn spec(&self) -> crate::ToolSpec {
         CalculateTool.spec().with_return_direct(false)
     }
-    async fn call(&self, args: serde_json::Value) -> Result<String, Error> {
+    async fn call(&self, args: serde_json::Value) -> Result<String, ToolError> {
         // The first call cannot complete until the second has run.
         if args["result"] == 1 {
             self.0.notified().await;

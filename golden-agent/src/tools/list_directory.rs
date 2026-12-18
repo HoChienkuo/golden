@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::workspace::{Workspace, error, resolve};
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "list_directory";
 const MAX_ENTRIES: usize = 200;
@@ -50,12 +50,12 @@ impl Tool for ListDirectoryTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         self.workspace.run(args, list_directory).await
     }
 }
 
-fn list_directory(root: &Path, args: Arguments) -> Result<String, Error> {
+fn list_directory(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let path = args.path.as_path();
     let directory = resolve(root, path, NAME)?;
 
@@ -91,6 +91,6 @@ fn list_directory(root: &Path, args: Arguments) -> Result<String, Error> {
     Ok(json!({ "path": path, "entries": entries, "truncated": truncated }).to_string())
 }
 
-fn tool_error(message: impl std::fmt::Display) -> Error {
+fn tool_error(message: impl std::fmt::Display) -> ToolError {
     error(NAME, message)
 }

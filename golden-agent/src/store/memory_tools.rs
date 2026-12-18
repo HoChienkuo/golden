@@ -4,9 +4,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::error::Error;
 use crate::store::{Namespace, Store};
-use crate::tool::{Tool, ToolSpec};
+use crate::tool::{Tool, ToolError, ToolSpec};
 
 /// A tool that saves a fact into the [`Store`] under a namespace.
 ///
@@ -51,13 +50,16 @@ impl Tool for RememberTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         let RememberArgs {
             namespace,
             key,
             value,
         } = crate::tool::parse_arguments("remember", args)?;
-        self.store.put(&namespace, &key, value).await?;
+        self.store
+            .put(&namespace, &key, value)
+            .await
+            .map_err(|err| ToolError::other("remember", err))?;
         Ok(json!({ "saved": true, "namespace": namespace, "key": key }).to_string())
     }
 }
@@ -68,11 +70,15 @@ impl Tool for RecallTool {
         ToolSpec::builtin::<RecallArgs>("recall", "Recall saved facts under a namespace prefix.")
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         let RecallArgs { namespace, limit } = crate::tool::parse_arguments("recall", args)?;
         // Preserve the default for absent or malformed limits.
         let limit = limit.as_u64().unwrap_or(10) as usize;
-        let items = self.store.search(&namespace, 0, limit).await?;
+        let items = self
+            .store
+            .search(&namespace, 0, limit)
+            .await
+            .map_err(|err| ToolError::other("recall", err))?;
         Ok(json!(items).to_string())
     }
 }
@@ -101,7 +107,7 @@ mod tests {
         let items: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(items[0]["key"], "a");
         assert!(
-            matches!(recall.call(json!({})).await, Err(Error::Tool { name, .. }) if name == "recall")
+            matches!(recall.call(json!({})).await, Err(ToolError::InvalidArguments { name, .. }) if name == "recall")
         );
     }
 }

@@ -25,6 +25,7 @@ async-trait.workspace = true
 async-stream.workspace = true
 inventory.workspace = true
 golden-macros = { version = "0.1.13", path = "../golden-macros", features = ["agent"] }
+golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-features = false, features = ["agent"] }
 sqlx = { workspace = true, optional = true}
 uuid.workspace = true
 

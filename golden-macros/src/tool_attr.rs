@@ -78,7 +78,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
             __golden_args: #golden_agent::__private::serde_json::Value,
         ) -> #golden_agent::__private::futures_util::future::BoxFuture<
             'static,
-            ::std::result::Result<String, #golden_agent::Error>,
+            ::std::result::Result<String, #golden_agent::ToolError>,
         > {
             ::std::boxed::Box::pin(async move {
                 // Deserialize each parameter from the JSON arguments object.
@@ -95,7 +95,10 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
                             ::std::result::Result::Ok(v) => v,
                             ::std::result::Result::Err(e) => {
                                 return ::std::result::Result::Err(
-                                    #golden_agent::Error::Stream(e.to_string())
+                                    #golden_agent::ToolError::invalid_arguments(
+                                        #tool_name,
+                                        e.to_string(),
+                                    )
                                 );
                             }
                         };
@@ -106,7 +109,12 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
 
                 // Serialize the result back to a JSON string.
                 #golden_agent::__private::serde_json::to_string(&__golden_output)
-                    .map_err(|e| #golden_agent::Error::Stream(e.to_string()))
+                    .map_err(|e| {
+                        #golden_agent::ToolError::execution(
+                            #tool_name,
+                            format!("failed to serialize result: {e}"),
+                        )
+                    })
             })
         }
 

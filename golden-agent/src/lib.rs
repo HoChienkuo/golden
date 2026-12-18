@@ -10,7 +10,15 @@ pub mod checkpointer;
 mod error;
 pub mod llm;
 pub mod store;
-pub mod tool;
+
+/// The tool contract, re-exported from the kernel's `agent` domain.
+pub mod tool {
+    pub use golden_kernel::tool::{
+        FromToolSpec, Tool, ToolDefinition, ToolError, ToolSpec, input_schema, parse_arguments,
+        registered_tools, render_tools, tool_specs,
+    };
+}
+
 mod tools;
 
 /// The HTTP client version used by providers and FetchTool.
@@ -42,7 +50,8 @@ pub use llm::{
     LlamaCppLlm, ModelCatalog, ModelInfo, OllamaLlm, OpenAiLlm, OpenAiModel,
 };
 pub use tool::{
-    FromToolSpec, Tool, ToolDefinition, ToolSpec, registered_tools, render_tools, tool_specs,
+    FromToolSpec, Tool, ToolDefinition, ToolError, ToolSpec, parse_arguments, registered_tools,
+    render_tools, tool_specs,
 };
 
 #[doc(inline)]

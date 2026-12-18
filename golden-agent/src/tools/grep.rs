@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::workspace::{Workspace, error, relative_path, resolve, walk};
-use crate::{Error, Tool, ToolSpec};
+use crate::{Error, Tool, ToolError, ToolSpec};
 
 const NAME: &str = "grep";
 const MAX_RESULTS: usize = 100;
@@ -56,12 +56,12 @@ impl Tool for GrepTool {
         )
     }
 
-    async fn call(&self, args: Value) -> Result<String, Error> {
+    async fn call(&self, args: Value) -> Result<String, ToolError> {
         self.workspace.run(args, grep).await
     }
 }
 
-fn grep(root: &Path, args: Arguments) -> Result<String, Error> {
+fn grep(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let path = resolve(root, &args.path, NAME)?;
     if !path.is_file() && !path.is_dir() {
         return Err(error(NAME, "search path must be a file or directory"));
@@ -116,7 +116,7 @@ fn grep(root: &Path, args: Arguments) -> Result<String, Error> {
     )
 }
 
-fn read_text(path: &Path) -> Result<Option<String>, Error> {
+fn read_text(path: &Path) -> Result<Option<String>, ToolError> {
     let file = File::open(path).map_err(|err| error(NAME, err))?;
     if file.metadata().map_err(|err| error(NAME, err))?.len() > MAX_FILE_BYTES {
         return Ok(None);

@@ -159,7 +159,7 @@ impl ToolHandler for ToolCallTerminal {
             })?;
 
         let arguments = parse_arguments(&call)?;
-        tool.call(arguments).await
+        Ok(tool.call(arguments).await?)
     }
 }
 
