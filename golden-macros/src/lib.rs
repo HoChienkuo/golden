@@ -3,11 +3,9 @@ mod crate_path;
 mod mappings;
 mod request_entity;
 #[cfg(feature = "agent")]
-mod schema;
-#[cfg(feature = "agent")]
 mod tool_attr;
 #[cfg(feature = "agent")]
-mod tool_schema;
+mod tool_params;
 
 use crate::mappings::HttpMethod;
 use proc_macro::TokenStream;
@@ -200,12 +198,8 @@ pub fn derive_request_entity(item: TokenStream) -> TokenStream {
 /// is listed as required with `#[param(required = false)]` (by default
 /// `Option<T>` parameters are optional and all others are required).
 ///
-/// A parameter whose type is not a primitive (`String`, an integer, a float,
-/// `bool`, `Vec<T>` or `Option<T>`) must implement
-/// `ToolSchema` so the model can see its fields
-/// instead of a bare `{"type": "object"}`; derive it with
-/// `#[derive(ToolSchema)]` and annotate its fields with the same `#[param(...)]`
-/// attributes.
+/// Custom parameters must implement both `serde::Deserialize` and
+/// `schemars::JsonSchema`. Use field doc comments to describe their properties.
 ///
 /// # Example
 ///
@@ -227,13 +221,13 @@ pub fn derive_request_entity(item: TokenStream) -> TokenStream {
 /// A custom parameter type expands its fields into the schema:
 ///
 /// ```ignore
-/// use golden_agent::ToolSchema;
+/// use schemars::JsonSchema;
 ///
-/// #[derive(serde::Deserialize, ToolSchema)]
+/// #[derive(serde::Deserialize, JsonSchema)]
 /// struct Order {
-///     #[param(description = "Name of the item to order")]
+///     /// Name of the item to order.
 ///     item: String,
-///     #[param(description = "How many units to order")]
+///     /// How many units to order.
 ///     quantity: u32,
 /// }
 /// ```
@@ -241,52 +235,6 @@ pub fn derive_request_entity(item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn tool(arguments: TokenStream, item: TokenStream) -> TokenStream {
     tool_attr::expand(arguments, item)
-        .unwrap_or_else(syn::Error::into_compile_error)
-        .into()
-}
-
-/// Derives a JSON Schema for a struct used as a `#[tool]` parameter.
-///
-/// Every field becomes a property in the generated schema, so the model sees
-/// the struct's shape instead of a bare `{"type": "object"}`. Field types are
-/// mapped with the same rules `#[tool]` uses for function parameters:
-/// primitives map to their JSON type, `Vec<T>` to an array, `Option<T>` to an
-/// optional (non-required) property, and any other type must itself implement
-/// `ToolSchema`.
-///
-/// # Field attributes
-///
-/// - `#[param(description = "...")]` documents the field for the model. When
-///   absent, the field's `///` doc comment is used instead.
-/// - `#[param(required = false)]` removes the field from the schema's
-///   `required` list. By default every field is required except `Option<T>`.
-///
-/// # Limitations
-///
-/// The struct must be concrete. Deriving on a struct with type, lifetime, or
-/// `const` generic parameters is a compile error: a correct impl would have to
-/// forward them (`impl<T> ToolSchema for Paged<T>`) and bound every generic
-/// field type (`T: ToolSchema`), which the derive cannot infer on its own.
-/// Wrap the generic type in a concrete struct instead.
-///
-/// # Example
-///
-/// ```ignore
-/// use golden_agent::ToolSchema;
-///
-/// #[derive(serde::Deserialize, ToolSchema)]
-/// struct Order {
-///     /// Name of the item to order.
-///     item: String,
-///
-///     /// How many units to order; `#[param]` overrides are still available.
-///     quantity: u32,
-/// }
-/// ```
-#[cfg(feature = "agent")]
-#[proc_macro_derive(ToolSchema, attributes(param))]
-pub fn derive_tool_schema(item: TokenStream) -> TokenStream {
-    tool_schema::expand(item)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

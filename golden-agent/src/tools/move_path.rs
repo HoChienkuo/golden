@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,32 +25,26 @@ impl MovePathTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Workspace-relative source path.
     source: PathBuf,
+    /// Workspace-relative destination. Its parent must exist.
     destination: PathBuf,
 }
 
+#[async_trait::async_trait]
 impl Tool for MovePathTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<Arguments>(
             NAME,
             "Move or rename a workspace file or directory. The destination must not exist.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "source": { "type": "string", "description": "Workspace-relative source path." },
-                    "destination": { "type": "string", "description": "Workspace-relative destination. Its parent must exist." }
-                },
-                "required": ["source", "destination"],
-                "additionalProperties": false
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        self.workspace.mutate(args, move_path)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        self.workspace.mutate(args, move_path).await
     }
 }
 

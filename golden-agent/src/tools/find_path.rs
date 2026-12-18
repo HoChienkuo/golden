@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use futures_util::future::BoxFuture;
 use globset::GlobBuilder;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,33 +25,27 @@ impl FindPathTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Glob relative to the search directory.
     pattern: String,
+    /// Workspace-relative search directory. Defaults to the root.
     #[serde(default)]
     path: PathBuf,
 }
 
+#[async_trait::async_trait]
 impl Tool for FindPathTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<Arguments>(
             NAME,
             "Find paths by glob, for example '**/*.rs'. Skips hidden and ignored entries.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "pattern": { "type": "string", "description": "Glob relative to the search directory." },
-                    "path": { "type": "string", "description": "Workspace-relative search directory. Defaults to the root." }
-                },
-                "required": ["pattern"],
-                "additionalProperties": false
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        self.workspace.run(args, find_path)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        self.workspace.run(args, find_path).await
     }
 }
 

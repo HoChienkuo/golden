@@ -2,8 +2,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use futures_util::future::BoxFuture;
 use regex::Regex;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -29,10 +29,12 @@ impl GrepTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Regular expression to match against each line.
     pattern: String,
+    /// Workspace-relative file or directory. Defaults to the root.
     #[serde(default)]
     path: PathBuf,
 }
@@ -45,25 +47,17 @@ struct Match {
     truncated: bool,
 }
 
+#[async_trait::async_trait]
 impl Tool for GrepTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<Arguments>(
             NAME,
             "Search UTF-8 text files for a regex, with 1-based line numbers. Skips hidden, ignored, binary, and large files.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "pattern": { "type": "string", "description": "Regular expression to match against each line." },
-                    "path": { "type": "string", "description": "Workspace-relative file or directory. Defaults to the root." }
-                },
-                "required": ["pattern"],
-                "additionalProperties": false
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        self.workspace.run(args, grep)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        self.workspace.run(args, grep).await
     }
 }
 

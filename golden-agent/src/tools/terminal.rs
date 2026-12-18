@@ -4,7 +4,7 @@ mod shell;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 pub use shell::Shell;
@@ -45,48 +45,35 @@ impl TerminalTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Shell command to run.
     command: String,
+    /// Workspace-relative working directory. Defaults to the workspace root.
     #[serde(default)]
     cwd: PathBuf,
+    /// Maximum runtime in milliseconds. Defaults to 30000.
+    #[schemars(range(min = 1))]
     timeout_ms: Option<u64>,
 }
 
+#[async_trait::async_trait]
 impl Tool for TerminalTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<Arguments>(
             NAME,
             format!(
                 "Run a command in the workspace on {} using {} syntax. Pass commands directly without a shell wrapper. Returns merged stdout and stderr and exit status. The shell is killed on timeout.",
                 std::env::consts::OS,
                 self.shell.name()
             ),
-            json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "description": "Shell command to run." },
-                    "cwd": { "type": "string", "description": "Workspace-relative working directory. Defaults to the workspace root." },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "description": "Maximum runtime in milliseconds. Defaults to 30000." }
-                },
-                "required": ["command"],
-                "additionalProperties": false
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        let shell = self.shell;
-        let root = self.workspace.root();
-        let tool = self.workspace.tool();
-        Box::pin(async move {
-            if !args.is_object() {
-                return Err(error(tool, "arguments must be a JSON object"));
-            }
-            let args = serde_json::from_value(args).map_err(|err| error(tool, err))?;
-            run(root.as_ref(), args, shell).await
-        })
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        let args = crate::tool::parse_arguments(NAME, args)?;
+        run(self.workspace.root(), args, self.shell).await
     }
 }
 

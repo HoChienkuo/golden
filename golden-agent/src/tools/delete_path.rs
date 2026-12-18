@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,33 +25,27 @@ impl DeletePathTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Workspace-relative path to delete.
     path: PathBuf,
+    /// Delete a directory and its contents. Defaults to false.
     #[serde(default)]
     recursive: bool,
 }
 
+#[async_trait::async_trait]
 impl Tool for DeletePathTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<Arguments>(
             NAME,
             "Delete a workspace file or directory. Non-empty directories require recursive: true.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Workspace-relative path to delete." },
-                    "recursive": { "type": "boolean", "description": "Delete a directory and its contents. Defaults to false." }
-                },
-                "required": ["path"],
-                "additionalProperties": false
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        self.workspace.mutate(args, delete_path)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        self.workspace.mutate(args, delete_path).await
     }
 }
 

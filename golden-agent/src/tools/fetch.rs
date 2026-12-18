@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, LOCATION, USER_AGENT};
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -66,39 +66,28 @@ impl FetchTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Absolute http or https URL to fetch.
     url: String,
+    /// Request timeout in milliseconds. Defaults to 30000.
+    #[schemars(range(min = 1))]
     timeout_ms: Option<u64>,
 }
 
+#[async_trait::async_trait]
 impl Tool for FetchTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<Arguments>(
             NAME,
             "Fetch an http or https URL and return its content as Markdown. Redirects are followed up to 10 hops.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "url": { "type": "string", "description": "Absolute http or https URL to fetch." },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "description": "Request timeout in milliseconds. Defaults to 30000." }
-                },
-                "required": ["url"],
-                "additionalProperties": false
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        let client = self.client.clone();
-        Box::pin(async move {
-            if !args.is_object() {
-                return Err(error(NAME, "arguments must be a JSON object"));
-            }
-            let args = serde_json::from_value(args).map_err(|err| error(NAME, err))?;
-            fetch(&client, args).await
-        })
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        let args = crate::tool::parse_arguments(NAME, args)?;
+        fetch(&self.client, args).await
     }
 }
 

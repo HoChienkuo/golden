@@ -30,6 +30,7 @@ pub use agent::{
     Agent, AgentBuilder, AgentConfig, AgentEvent, AgentResult, AgentState, AgentStream, Context,
     DynamicPrompt, MaxStepsPolicy, Middleware, ModelHandler, Retry, ToolHandler, ToolSet,
 };
+pub use async_trait::async_trait;
 pub use error::{ApiErrorBody, ApiErrorDetail, Error};
 pub use llm::chat::{
     ChatEvent, ChatModel, ChatRequest, ChatResponse, ChatStream, Content, ContentPart,
@@ -41,21 +42,21 @@ pub use llm::{
     LlamaCppLlm, ModelCatalog, ModelInfo, OllamaLlm, OpenAiLlm, OpenAiModel,
 };
 pub use tool::{
-    FromToolSpec, Tool, ToolDefinition, ToolSchema, ToolSpec, registered_tools, render_tools,
-    tool_specs,
+    FromToolSpec, Tool, ToolDefinition, ToolSpec, registered_tools, render_tools, tool_specs,
 };
 
 #[doc(inline)]
-pub use golden_macros::ToolSchema;
+pub use schemars::JsonSchema;
 
 #[doc(inline)]
 pub use golden_macros::tool;
 
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::tool::{ToolDefinition, ToolSchema};
+    pub use crate::tool::{ToolDefinition, input_schema};
     pub use futures_util;
     pub use inventory;
+    pub use schemars;
     pub use serde_json;
 }
 

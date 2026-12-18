@@ -51,6 +51,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn built_in_schema_preserves_argument_constraints() {
+        let workspace = TestWorkspace::new();
+        let schema = TerminalTool::new(&workspace.0).unwrap().spec().input_schema;
+        assert_eq!(schema["required"], json!(["command"]));
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(schema.get("$schema").is_none());
+        assert!(schema.get("title").is_none());
+        let fields = &schema["properties"];
+        assert!(fields["cwd"].get("default").is_none());
+        assert_eq!(fields["timeout_ms"]["type"], "integer");
+        assert_eq!(fields["timeout_ms"]["minimum"], 1);
+        assert!(fields["timeout_ms"]["description"].is_string());
+        assert!(fields["timeout_ms"].get("format").is_none());
+    }
+
     async fn call(tool: impl Tool, args: Value) -> Value {
         serde_json::from_str(&tool.call(args).await.unwrap()).unwrap()
     }

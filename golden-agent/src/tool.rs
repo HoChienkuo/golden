@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use async_trait::async_trait;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
@@ -42,6 +43,38 @@ impl ToolSpec {
         }
     }
 
+    /// Builds a tool description from the JSON Schema of its argument type.
+    /// Field doc comments become parameter descriptions.
+    pub fn from_schema<T: schemars::JsonSchema>(
+        name: impl Into<Cow<'static, str>>,
+        description: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        Self::new(name, description, input_schema::<T>())
+    }
+
+    // Keep built-in schemas compact and advertise optional arguments by omission.
+    pub(crate) fn builtin<T: schemars::JsonSchema>(
+        name: &'static str,
+        description: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        let mut spec = Self::from_schema::<T>(name, description);
+        if let Some(Value::Object(properties)) = spec.input_schema.get_mut("properties") {
+            for field in properties.values_mut().filter_map(Value::as_object_mut) {
+                field.remove("default");
+                field.remove("format");
+                if let Some(ty) = field.get_mut("type")
+                    && let Some(types) = ty.as_array_mut()
+                {
+                    types.retain(|ty| ty != "null");
+                    if types.len() == 1 {
+                        *ty = types[0].clone();
+                    }
+                }
+            }
+        }
+        spec
+    }
+
     /// Sets whether the agent ends the run with this tool's result.
     pub fn with_return_direct(mut self, return_direct: bool) -> Self {
         self.return_direct = return_direct;
@@ -49,68 +82,74 @@ impl ToolSpec {
     }
 }
 
+/// Generates the parameter schema shared by tool specs and the tool macro.
+#[doc(hidden)]
+pub fn input_schema<T: schemars::JsonSchema>() -> Value {
+    let mut schema = schemars::schema_for!(T);
+    schema.remove("$schema");
+    schema.remove("title");
+    schema.to_value()
+}
+
+pub(crate) fn parse_arguments<T: serde::de::DeserializeOwned>(
+    name: &'static str,
+    args: Value,
+) -> Result<T, Error> {
+    let invalid = |message| Error::Tool {
+        name: name.to_owned(),
+        message,
+    };
+    if !args.is_object() {
+        return Err(invalid("arguments must be a JSON object".to_owned()));
+    }
+    serde_json::from_value(args).map_err(|err| invalid(err.to_string()))
+}
+
 /// A callable tool exposed to a language model.
 ///
 /// Tools are normally declared with the [`#[tool]`](macro@crate::tool) attribute,
 /// which registers a [`ToolDefinition`] implementing this trait. Implement it
-/// directly for full control, such as carrying shared state.
+/// directly with [`#[async_trait]`](macro@crate::async_trait) to borrow state across awaits.
+///
+/// ```
+/// use golden_agent::{async_trait, Error, Tool, ToolSpec};
+/// use serde_json::Value;
+///
+/// #[derive(schemars::JsonSchema)]
+/// struct Args {}
+///
+/// struct Greeting(String);
+///
+/// #[async_trait]
+/// impl Tool for Greeting {
+///     fn spec(&self) -> ToolSpec {
+///         ToolSpec::from_schema::<Args>("greeting", "Return the configured greeting.")
+///     }
+///
+///     async fn call(&self, _args: Value) -> Result<String, Error> {
+///         Ok(Value::String(self.0.clone()).to_string())
+///     }
+/// }
+/// ```
+#[async_trait]
 pub trait Tool: Send + Sync {
     /// The provider-neutral description of this tool.
     fn spec(&self) -> ToolSpec;
 
     /// Invokes the tool with the model-provided JSON arguments and returns the
     /// JSON-encoded result.
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>>;
+    async fn call(&self, args: Value) -> Result<String, Error>;
 }
 
+#[async_trait]
 impl<T: Tool + ?Sized> Tool for &T {
     fn spec(&self) -> ToolSpec {
         (**self).spec()
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        (**self).call(args)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        (**self).call(args).await
     }
-}
-
-/// Describes a Rust type as a JSON Schema object for tool parameters.
-///
-/// [`#[tool]`](macro@crate::tool) maps primitive parameter types
-/// (`String`, integers, floats, `bool`, `Vec<T>`, `Option<T>`) straight to their
-/// schema. Any other parameter type — a `struct` carrying the model's expected
-/// arguments, for example — must implement this trait so the model can see the
-/// type's fields instead of a bare `{"type": "object"}`.
-///
-/// Derive it rather than writing the implementation by hand:
-///
-/// ```ignore
-/// use golden_agent::ToolSchema;
-///
-/// #[derive(serde::Deserialize, ToolSchema)]
-/// struct Order {
-///     /// Name of the item to order.
-///     item: String,
-///     /// How many units to order.
-///     quantity: u32,
-/// }
-///
-/// /// Place an order for a structured item.
-/// #[golden_agent::tool]
-/// async fn place_order(order: Order) -> String {
-///     format!("Ordered {} x {}", order.quantity, order.item)
-/// }
-/// ```
-///
-/// `#[param(description = "...")]` and `#[param(required = false)]` are read
-/// from each field the same way they are read from a `#[tool]` function
-/// parameter; a field without `#[param(description ...)]` falls back to its
-/// `///` doc comment, `Option<T>` fields are optional unless overridden. The
-/// derive requires a concrete struct — generic parameters are rejected with a
-/// compile error, because the generated impl cannot forward them or infer the
-/// `T: ToolSchema` bounds their fields would need.
-pub trait ToolSchema {
-    /// Builds this type's JSON Schema as a `serde_json::Value`.
-    fn schema() -> Value;
 }
 
 /// A provider's wire-format tool, built from a neutral [`ToolSpec`].
@@ -143,6 +182,7 @@ pub struct ToolDefinition {
     pub return_direct: bool,
 }
 
+#[async_trait]
 impl Tool for ToolDefinition {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -153,8 +193,8 @@ impl Tool for ToolDefinition {
         }
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        (self.call)(args)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        (self.call)(args).await
     }
 }
 

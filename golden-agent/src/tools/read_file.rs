@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -27,34 +27,30 @@ impl ReadFileTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Workspace-relative file path.
     path: PathBuf,
+    /// First line to read. Defaults to 1.
+    #[schemars(range(min = 1))]
     start_line: Option<usize>,
+    /// Last line to read, inclusive. Defaults to the end of the file.
+    #[schemars(range(min = 1))]
     end_line: Option<usize>,
 }
 
+#[async_trait::async_trait]
 impl Tool for ReadFileTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<Arguments>(
             NAME,
             "Read a range of lines from a UTF-8 file in the workspace. Returns up to 200 lines.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Workspace-relative file path." },
-                    "start_line": { "type": "integer", "minimum": 1, "description": "First line to read. Defaults to 1." },
-                    "end_line": { "type": "integer", "minimum": 1, "description": "Last line to read, inclusive. Defaults to the end of the file." }
-                },
-                "required": ["path"],
-                "additionalProperties": false
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        self.workspace.run(args, read_file)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        self.workspace.run(args, read_file).await
     }
 }
 

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -18,9 +18,10 @@ pub struct ListDirectoryTool {
     workspace: Workspace,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Workspace-relative directory. Defaults to the workspace root.
     #[serde(default)]
     path: PathBuf,
 }
@@ -40,26 +41,17 @@ impl ListDirectoryTool {
     }
 }
 
+#[async_trait::async_trait]
 impl Tool for ListDirectoryTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<Arguments>(
             NAME,
             "List files and subdirectories one level deep in the workspace.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Workspace-relative directory. Defaults to the workspace root."
-                    }
-                },
-                "additionalProperties": false
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        self.workspace.run(args, list_directory)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        self.workspace.run(args, list_directory).await
     }
 }
 

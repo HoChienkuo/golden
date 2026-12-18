@@ -3,7 +3,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{Error, FnArg, ItemFn, Pat, ReturnType, Type, parse::Parser};
 
-use crate::schema::{object_schema, parse_param_attributes, type_to_schema, with_description};
+use crate::tool_params::{docs_from_attributes, parse_param_attributes};
 
 /// Expands the `#[tool]` attribute macro.
 pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStream2> {
@@ -26,11 +26,26 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
 
     let golden_agent = crate::crate_path::golden_agent()?;
 
-    // Build the JSON Schema body from the function's parameters.
-    let schema_body = build_schema_body(&function, &golden_agent)?;
-
     // Parameter names and their types, used to deserialize the call arguments.
     let params = collect_params(&function)?;
+    let schemars = quote!(#golden_agent::__private::schemars).to_string();
+    let fields = params.iter().map(|param| {
+        let Param {
+            name,
+            ty,
+            description,
+            required,
+        } = param;
+        let description = description
+            .as_ref()
+            .map(|text| quote!(#[schemars(description = #text)]));
+        let field = match required {
+            Some(true) => quote!(#[schemars(required)] #name: #ty),
+            Some(false) => quote!(#name: ::std::option::Option<#ty>),
+            None => quote!(#name: #ty),
+        };
+        quote!(#description #field)
+    });
     let param_names: Vec<&syn::Ident> = params.iter().map(|p| &p.name).collect();
     let param_types: Vec<&Type> = params.iter().map(|p| &p.ty).collect();
 
@@ -49,7 +64,13 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
 
         #[doc(hidden)]
         fn #schema_ident() -> #golden_agent::__private::serde_json::Value {
-            #schema_body
+            #[allow(dead_code)]
+            #[derive(#golden_agent::__private::schemars::JsonSchema)]
+            #[schemars(crate = #schemars)]
+            struct __GoldenToolArguments {
+                #(#fields,)*
+            }
+            #golden_agent::__private::input_schema::<__GoldenToolArguments>()
         }
 
         #[doc(hidden)]
@@ -203,7 +224,7 @@ fn parse_attributes(arguments: TokenStream) -> syn::Result<ToolAttributes> {
 }
 
 fn extract_docs(function: &ItemFn) -> String {
-    crate::schema::docs_from_attributes(&function.attrs).unwrap_or_default()
+    docs_from_attributes(&function.attrs).unwrap_or_default()
 }
 
 struct Param {
@@ -253,30 +274,6 @@ fn strip_param_attributes(function: &mut ItemFn) {
 
         pat_type.attrs.retain(|attr| !attr.path().is_ident("param"));
     }
-}
-
-fn build_schema_body(function: &ItemFn, golden_agent: &TokenStream2) -> syn::Result<TokenStream2> {
-    let params = collect_params(function)?;
-
-    let mut fields = Vec::new();
-    let mut required_names = Vec::new();
-
-    for param in &params {
-        let name = param.name.to_string();
-        let ty_schema = type_to_schema(&param.ty, golden_agent)?;
-        let ty_schema = with_description(golden_agent, ty_schema, param.description.as_ref());
-
-        if param
-            .required
-            .unwrap_or(!crate::schema::is_option(&param.ty))
-        {
-            required_names.push(name.clone());
-        }
-
-        fields.push((name, ty_schema));
-    }
-
-    Ok(object_schema(golden_agent, &fields, &required_names))
 }
 
 fn validate_tool_function(function: &ItemFn) -> syn::Result<()> {

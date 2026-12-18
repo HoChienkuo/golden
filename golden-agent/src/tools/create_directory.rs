@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,30 +25,24 @@ impl CreateDirectoryTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Workspace-relative directory path.
     path: PathBuf,
 }
 
+#[async_trait::async_trait]
 impl Tool for CreateDirectoryTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<Arguments>(
             NAME,
             "Create a workspace directory and any missing parent directories.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Workspace-relative directory path." }
-                },
-                "required": ["path"],
-                "additionalProperties": false
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        self.workspace.mutate(args, create_directory)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        self.workspace.mutate(args, create_directory).await
     }
 }
 

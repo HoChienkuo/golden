@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::Error;
@@ -21,105 +22,86 @@ pub struct RecallTool {
     pub(crate) store: Arc<dyn Store>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct RememberArgs {
+    /// The namespace path, e.g. ["users", "u-42", "prefs"].
+    namespace: Namespace,
+    /// The fact's key, unique within the namespace.
+    key: String,
+    /// The JSON value to remember.
+    value: Value,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RecallArgs {
+    /// The namespace prefix to search, e.g. ["users", "u-42"].
+    namespace: Namespace,
+    /// Maximum number of facts to return (default 10).
+    #[serde(default)]
+    #[schemars(with = "i64")]
+    limit: Value,
+}
+
+#[async_trait::async_trait]
 impl Tool for RememberTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<RememberArgs>(
             "remember",
             "Save a fact or preference under a namespace for later recall.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "namespace": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "The namespace path, e.g. [\"users\", \"u-42\", \"prefs\"]."
-                    },
-                    "key": {
-                        "type": "string",
-                        "description": "The fact's key, unique within the namespace."
-                    },
-                    "value": {
-                        "description": "The JSON value to remember."
-                    }
-                },
-                "required": ["namespace", "key", "value"]
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        let store = Arc::clone(&self.store);
-        Box::pin(async move {
-            let namespace = parse_namespace(&args)?;
-            let key = args
-                .get("key")
-                .and_then(Value::as_str)
-                .ok_or_else(|| tool_error("remember", "missing `key`"))?
-                .to_string();
-            let value = args
-                .get("value")
-                .cloned()
-                .ok_or_else(|| tool_error("remember", "missing `value`"))?;
-
-            store.put(&namespace, &key, value).await?;
-            Ok(json!({ "saved": true, "namespace": namespace, "key": key }).to_string())
-        })
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        let RememberArgs {
+            namespace,
+            key,
+            value,
+        } = crate::tool::parse_arguments("remember", args)?;
+        self.store.put(&namespace, &key, value).await?;
+        Ok(json!({ "saved": true, "namespace": namespace, "key": key }).to_string())
     }
 }
 
+#[async_trait::async_trait]
 impl Tool for RecallTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
-            "recall",
-            "Recall saved facts under a namespace prefix.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "namespace": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "The namespace prefix to search, e.g. [\"users\", \"u-42\"]."
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Maximum number of facts to return (default 10)."
-                    }
-                },
-                "required": ["namespace"]
-            }),
-        )
+        ToolSpec::builtin::<RecallArgs>("recall", "Recall saved facts under a namespace prefix.")
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        let store = Arc::clone(&self.store);
-        Box::pin(async move {
-            let namespace = parse_namespace(&args)?;
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
-
-            let items = store.search(&namespace, 0, limit).await?;
-            Ok(json!(items).to_string())
-        })
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        let RecallArgs { namespace, limit } = crate::tool::parse_arguments("recall", args)?;
+        // Preserve the default for absent or malformed limits.
+        let limit = limit.as_u64().unwrap_or(10) as usize;
+        let items = self.store.search(&namespace, 0, limit).await?;
+        Ok(json!(items).to_string())
     }
 }
 
-/// Parses the `namespace` array argument into a [`Namespace`].
-fn parse_namespace(args: &Value) -> Result<Namespace, Error> {
-    args.get("namespace")
-        .and_then(Value::as_array)
-        .ok_or_else(|| tool_error("remember", "missing `namespace`"))?
-        .iter()
-        .map(|part| {
-            part.as_str()
-                .map(str::to_string)
-                .ok_or_else(|| tool_error("remember", "`namespace` items must be strings"))
-        })
-        .collect()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Builds a [`Error::Tool`] for a malformed tool argument.
-fn tool_error(name: &'static str, message: &str) -> Error {
-    Error::Tool {
-        name: name.to_string(),
-        message: message.to_string(),
+    #[tokio::test]
+    async fn memory_tools_accept_json_null_and_default_the_recall_limit() {
+        let store = Arc::new(crate::store::InMemoryStore::new());
+        let remember = RememberTool {
+            store: store.clone(),
+        };
+        let recall = RecallTool { store };
+        assert_eq!(
+            remember.spec().input_schema["required"],
+            json!(["namespace", "key", "value"])
+        );
+        assert_eq!(recall.spec().input_schema["required"], json!(["namespace"]));
+        remember
+            .call(json!({"namespace": ["user"], "key": "a", "value": null}))
+            .await
+            .unwrap();
+        let output = recall.call(json!({"namespace": ["user"]})).await.unwrap();
+        let items: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(items[0]["key"], "a");
+        assert!(
+            matches!(recall.call(json!({})).await, Err(Error::Tool { name, .. }) if name == "recall")
+        );
     }
 }

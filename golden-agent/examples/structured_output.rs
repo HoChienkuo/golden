@@ -1,12 +1,12 @@
 use golden_agent::{
-    ChatModel, ChatRequest, DeepSeekLlm, DeepSeekModel, Message, ResponseFormat, ToolSchema,
+    ChatModel, ChatRequest, DeepSeekLlm, DeepSeekModel, JsonSchema, Message, ResponseFormat,
 };
 
 /// The structured answer the model must produce.
 ///
-/// `ToolSchema` derives the JSON Schema that is injected into the system
+/// `JsonSchema` derives the JSON Schema that is injected into the system
 /// prompt; `serde::Deserialize` turns the model's JSON back into this type.
-#[derive(Debug, serde::Deserialize, ToolSchema)]
+#[derive(Debug, serde::Deserialize, JsonSchema)]
 struct WeatherReport {
     /// The city name.
     city: String,
@@ -27,7 +27,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The schema comes from the same derive the `#[tool]` attribute uses, so
     // the prompt and the target Rust type can never drift apart silently.
-    let schema = WeatherReport::schema();
+    let schema = schemars::schema_for!(WeatherReport);
     let schema_text = serde_json::to_string_pretty(&schema)?;
     let system = format!(
         "You produce structured output. Reply with exactly one JSON object \

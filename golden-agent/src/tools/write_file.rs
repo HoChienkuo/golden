@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -26,35 +26,26 @@ impl WriteFileTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Workspace-relative file path.
     path: PathBuf,
+    /// Complete file contents.
     content: String,
+    /// Allow replacing an existing regular file. Defaults to false.
     #[serde(default)]
     overwrite: bool,
 }
 
+#[async_trait::async_trait]
 impl Tool for WriteFileTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
-            NAME,
-            "Write a UTF-8 file. The parent directory must exist.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Workspace-relative file path." },
-                    "content": { "type": "string", "description": "Complete file contents." },
-                    "overwrite": { "type": "boolean", "description": "Allow replacing an existing regular file. Defaults to false." }
-                },
-                "required": ["path", "content"],
-                "additionalProperties": false
-            }),
-        )
+        ToolSpec::builtin::<Arguments>(NAME, "Write a UTF-8 file. The parent directory must exist.")
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        self.workspace.mutate(args, write_file)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        self.workspace.mutate(args, write_file).await
     }
 }
 

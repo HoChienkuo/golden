@@ -157,6 +157,7 @@ async fn stream_stops_after_a_return_direct_tool() {
 
 struct CalculateTool;
 
+#[async_trait::async_trait]
 impl crate::Tool for CalculateTool {
     fn spec(&self) -> crate::ToolSpec {
         crate::ToolSpec::new(
@@ -173,12 +174,9 @@ impl crate::Tool for CalculateTool {
         .with_return_direct(true)
     }
 
-    fn call(
-        &self,
-        args: serde_json::Value,
-    ) -> futures_util::future::BoxFuture<'static, Result<String, Error>> {
+    async fn call(&self, args: serde_json::Value) -> Result<String, Error> {
         let result = args.get("result").cloned().unwrap_or_default();
-        Box::pin(async move { Ok(json!({ "result": result }).to_string()) })
+        Ok(json!({ "result": result }).to_string())
     }
 }
 
@@ -383,16 +381,14 @@ impl ChatModel for BudgetModel {
 }
 
 struct CountingTool(Arc<std::sync::atomic::AtomicUsize>);
+#[async_trait::async_trait]
 impl crate::Tool for CountingTool {
     fn spec(&self) -> crate::ToolSpec {
         CalculateTool.spec().with_return_direct(false)
     }
-    fn call(
-        &self,
-        args: serde_json::Value,
-    ) -> futures_util::future::BoxFuture<'static, Result<String, Error>> {
+    async fn call(&self, args: serde_json::Value) -> Result<String, Error> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        CalculateTool.call(args)
+        CalculateTool.call(args).await
     }
 }
 

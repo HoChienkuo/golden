@@ -1,7 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use futures_util::future::BoxFuture;
 use ignore::{Walk, WalkBuilder};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -27,50 +26,42 @@ impl Workspace {
         })
     }
 
-    pub(super) fn root(&self) -> Arc<Path> {
-        Arc::clone(&self.root)
+    pub(super) fn root(&self) -> &Path {
+        &self.root
     }
 
-    pub(super) fn tool(&self) -> &'static str {
-        self.tool
-    }
-
-    pub(super) fn run<A: DeserializeOwned + Send + 'static>(
+    pub(super) async fn run<A: DeserializeOwned + Send + 'static>(
         &self,
         args: Value,
         operation: fn(&Path, A) -> Result<String, Error>,
-    ) -> BoxFuture<'static, Result<String, Error>> {
-        self.run_operation(args, operation)
+    ) -> Result<String, Error> {
+        self.run_operation(args, operation).await
     }
 
-    pub(super) fn mutate<A: DeserializeOwned + Send + 'static>(
+    pub(super) async fn mutate<A: DeserializeOwned + Send + 'static>(
         &self,
         args: Value,
         operation: fn(&Path, A) -> Result<String, Error>,
-    ) -> BoxFuture<'static, Result<String, Error>> {
+    ) -> Result<String, Error> {
         let tool = self.tool;
         self.run_operation(args, move |root, args| {
             let _guard = MUTATIONS.lock().map_err(|err| error(tool, err))?;
             operation(root, args)
         })
+        .await
     }
 
-    fn run_operation<A: DeserializeOwned + Send + 'static>(
+    async fn run_operation<A: DeserializeOwned + Send + 'static>(
         &self,
         args: Value,
         operation: impl FnOnce(&Path, A) -> Result<String, Error> + Send + 'static,
-    ) -> BoxFuture<'static, Result<String, Error>> {
+    ) -> Result<String, Error> {
         let root = Arc::clone(&self.root);
         let tool = self.tool;
-        Box::pin(async move {
-            if !args.is_object() {
-                return Err(error(tool, "arguments must be a JSON object"));
-            }
-            let args = serde_json::from_value(args).map_err(|err| error(tool, err))?;
-            tokio::task::spawn_blocking(move || operation(&root, args))
-                .await
-                .map_err(|err| error(tool, err))?
-        })
+        let args = crate::tool::parse_arguments(tool, args)?;
+        tokio::task::spawn_blocking(move || operation(&root, args))
+            .await
+            .map_err(|err| error(tool, err))?
     }
 }
 

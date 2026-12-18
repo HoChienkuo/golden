@@ -1,5 +1,5 @@
 use golden_agent::tool;
-use golden_agent::{ChatModel, ChatRequest, DeepSeekLlm, DeepSeekModel, Message, Tool, ToolSchema};
+use golden_agent::{ChatModel, ChatRequest, DeepSeekLlm, DeepSeekModel, JsonSchema, Message, Tool};
 use serde::{Deserialize, Serialize};
 
 /// Get the current weather for a city, in the given unit.
@@ -20,9 +20,9 @@ async fn calculator(expression: String) -> String {
 
 /// A structured request demonstrating custom Deserialize parameter types.
 ///
-/// `ToolSchema` expands the struct's fields into the JSON Schema sent to the
+/// `JsonSchema` expands the struct's fields into the JSON Schema sent to the
 /// model, so it sees `item` and `quantity` rather than a bare object.
-#[derive(Deserialize, Serialize, ToolSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 struct Order {
     /// Name of the item to order.
     item: String,

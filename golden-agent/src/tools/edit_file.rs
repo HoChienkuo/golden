@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,34 +25,29 @@ impl EditFileTool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
+    /// Workspace-relative file path.
     path: PathBuf,
+    /// Exact text to replace, including enough context for a unique match.
+    #[schemars(length(min = 1))]
     old_text: String,
+    /// Replacement text. Use an empty string to remove the match.
     new_text: String,
 }
 
+#[async_trait::async_trait]
 impl Tool for EditFileTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
+        ToolSpec::builtin::<Arguments>(
             NAME,
             "Replace exactly one occurrence of text in an existing UTF-8 file.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Workspace-relative file path." },
-                    "old_text": { "type": "string", "minLength": 1, "description": "Exact text to replace, including enough context for a unique match." },
-                    "new_text": { "type": "string", "description": "Replacement text. Use an empty string to remove the match." }
-                },
-                "required": ["path", "old_text", "new_text"],
-                "additionalProperties": false
-            }),
         )
     }
 
-    fn call(&self, args: Value) -> BoxFuture<'static, Result<String, Error>> {
-        self.workspace.mutate(args, edit_file)
+    async fn call(&self, args: Value) -> Result<String, Error> {
+        self.workspace.mutate(args, edit_file).await
     }
 }
 
