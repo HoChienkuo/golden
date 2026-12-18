@@ -3,14 +3,27 @@ name = "golden-kernel"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-description = "Core runtime for GoldenBoot: routing, application state, request extraction, and response helpers"
+description = "Golden framework foundation: web runtime (routing, request extraction, responses) and the provider-neutral tool contract"
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["web", "agent"]
+web = ["dep:axum", "dep:tokio", "dep:validator"]
+agent = ["dep:schemars", "dep:serde_json", "dep:async-trait", "dep:futures-util"]
+all = ["web", "agent"]
+
 [dependencies]
-axum.workspace = true
+axum = { workspace = true, optional = true }
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, optional = true }
 inventory.workspace = true
 serde.workspace = true
-validator.workspace = true
+validator = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio.workspace = true
