@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::error::Error;
+use crate::ToolError;
 use crate::tool::{Tool, ToolSpec, registered_tools};
 
 /// A name-indexed collection of the tools an agent may call.
@@ -31,9 +31,9 @@ impl ToolSet {
 
     /// Collects every tool registered with [`#[tool]`](macro@crate::tool).
     ///
-    /// Fails with [`Error::DuplicateTool`] if two registered tools share a name,
+    /// Fails with [`ToolError::Duplicate`] if two registered tools share a name,
     /// so a collision surfaces at startup instead of silently dropping a tool.
-    pub fn registered() -> Result<Self, Error> {
+    pub fn registered() -> Result<Self, ToolError> {
         let mut set = Self::new();
         for definition in registered_tools()? {
             set.tools
@@ -44,9 +44,9 @@ impl ToolSet {
 
     /// Keeps only the tools with the given registered names.
     ///
-    /// Fails with [`Error::UnknownTool`] if any name is not in the set, so a
+    /// Fails with [`ToolError::Unknown`] if any name is not in the set, so a
     /// typo surfaces instead of silently dropping the tool.
-    pub fn only<I, S>(mut self, names: I) -> Result<Self, Error>
+    pub fn only<I, S>(mut self, names: I) -> Result<Self, ToolError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -58,7 +58,7 @@ impl ToolSet {
 
         for name in &names {
             if !self.tools.contains_key(name) {
-                return Err(Error::UnknownTool { name: name.clone() });
+                return Err(ToolError::unknown(name.clone()));
             }
         }
 

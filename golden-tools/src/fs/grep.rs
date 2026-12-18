@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::workspace::{Workspace, error, relative_path, resolve, walk};
+use crate::workspace::{Workspace, relative_path, resolve, walk};
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "grep";
@@ -64,17 +64,23 @@ impl Tool for GrepTool {
 fn grep(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let path = resolve(root, &args.path, NAME)?;
     if !path.is_file() && !path.is_dir() {
-        return Err(error(NAME, "search path must be a file or directory"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "search path must be a file or directory",
+        ));
     }
     if args.pattern.is_empty() || args.pattern.len() > 4096 {
-        return Err(error(NAME, "pattern must contain 1 to 4096 bytes"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "pattern must contain 1 to 4096 bytes",
+        ));
     }
-    let regex = Regex::new(&args.pattern).map_err(|err| error(NAME, err))?;
+    let regex = Regex::new(&args.pattern).map_err(|err| ToolError::invalid_arguments(NAME, err))?;
 
     let mut matches = Vec::new();
     let mut skipped_files = 0;
     for entry in walk(&path) {
-        let entry = entry.map_err(|err| error(NAME, err))?;
+        let entry = entry.map_err(|err| ToolError::other(NAME, err))?;
         if !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;
         }
@@ -117,14 +123,19 @@ fn grep(root: &Path, args: Arguments) -> Result<String, ToolError> {
 }
 
 fn read_text(path: &Path) -> Result<Option<String>, ToolError> {
-    let file = File::open(path).map_err(|err| error(NAME, err))?;
-    if file.metadata().map_err(|err| error(NAME, err))?.len() > MAX_FILE_BYTES {
+    let file = File::open(path).map_err(|err| ToolError::other(NAME, err))?;
+    if file
+        .metadata()
+        .map_err(|err| ToolError::other(NAME, err))?
+        .len()
+        > MAX_FILE_BYTES
+    {
         return Ok(None);
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|err| error(NAME, err))?;
+        .map_err(|err| ToolError::other(NAME, err))?;
     if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
         return Ok(None);
     }

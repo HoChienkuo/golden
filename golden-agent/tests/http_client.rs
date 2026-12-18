@@ -2,8 +2,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use golden_agent::{
-    ChatModel, ChatRequest, Error, FetchTool, HttpConfig, LlamaCppLlm, Message, OllamaLlm,
-    OpenAiLlm, Tool, reqwest,
+    ChatModel, ChatRequest, Error, HttpConfig, LlamaCppLlm, Message, OllamaLlm, OpenAiLlm, reqwest,
 };
 use reqwest::header::{HeaderMap, HeaderValue};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -95,26 +94,4 @@ async fn non_streaming_timeout_survives_both_builder_orders() {
         assert!(matches!(llm.list_models().await, Err(Error::Request(e)) if e.is_timeout()));
         task.await.unwrap();
     }
-}
-
-#[tokio::test]
-async fn fetch_uses_custom_builder_and_retains_timeout() {
-    let (url, task) = server(vec![("fetch", "late", 200)]).await;
-    let mut headers = HeaderMap::new();
-    headers.insert("x-transport", HeaderValue::from_static("fetch"));
-    let tool = FetchTool::new()
-        .with_http_client_builder(
-            reqwest::Client::builder()
-                .no_proxy()
-                .default_headers(headers),
-        )
-        .unwrap();
-    let result = tool
-        .call(serde_json::json!({"url":url,"timeout_ms":75}))
-        .await;
-    assert!(matches!(
-        result,
-        Err(golden_agent::ToolError::Execution { .. })
-    ));
-    task.await.unwrap();
 }

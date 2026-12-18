@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, write_text};
-use super::workspace::{Workspace, error};
+use crate::workspace::Workspace;
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "write_file";
@@ -53,9 +53,14 @@ fn write_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let path = path_for_mutation(root, &args.path, NAME)?;
     let existing = match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() && args.overwrite => Some(metadata),
-        Ok(_) => return Err(error(NAME, "path exists and cannot be overwritten")),
+        Ok(_) => {
+            return Err(ToolError::invalid_arguments(
+                NAME,
+                "path exists and cannot be overwritten",
+            ));
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-        Err(err) => return Err(error(NAME, err)),
+        Err(err) => return Err(ToolError::other(NAME, err)),
     };
 
     write_text(&path, &args.content, existing, NAME)?;

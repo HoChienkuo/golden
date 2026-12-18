@@ -1,7 +1,7 @@
 //! The provider-neutral tool contract shared by registration, execution, and
 //! every LLM wire format.
 //!
-//! Part of the kernel's `agent` domain: the `#[tool]` attribute macro (from
+//! Part of the kernel's `tool` domain: the `#[tool]` attribute macro (from
 //! `golden-macros`) submits [`ToolDefinition`] entries that are collected here
 //! via `inventory`, mirroring how the `web` domain collects routes. The agent
 //! loop itself lives in a higher crate (such as `golden-agent`).
@@ -225,9 +225,7 @@ pub fn registered_tools() -> Result<Vec<&'static ToolDefinition>, ToolError> {
     // Duplicates are adjacent after sorting.
     for pair in tools.windows(2) {
         if pair[0].name == pair[1].name {
-            return Err(ToolError::Duplicate {
-                name: Cow::Owned(pair[0].name.to_owned()),
-            });
+            return Err(ToolError::duplicate(pair[0].name));
         }
     }
 

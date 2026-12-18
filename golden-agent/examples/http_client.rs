@@ -2,8 +2,7 @@
 use std::time::Duration;
 
 use golden_agent::{
-    ChatModel, ChatRequest, DeepSeekLlm, DeepSeekModel, FetchTool, HttpConfig, Message, OllamaLlm,
-    reqwest,
+    ChatModel, ChatRequest, DeepSeekLlm, DeepSeekModel, HttpConfig, Message, OllamaLlm, reqwest,
 };
 
 #[tokio::main]
@@ -19,10 +18,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ollama = OllamaLlm::new()
         .with_http_config(config)
         .with_http_client(client);
-
-    // Fetch accepts arbitrary URLs. Keep credentials off its dedicated client.
-    let _fetch = FetchTool::new()
-        .with_http_client_builder(reqwest::Client::builder().connect_timeout(connect))?;
 
     println!("Local models: {:?}", ollama.list_models().await?);
     let request = ChatRequest::new(DeepSeekModel::Flash.as_str())

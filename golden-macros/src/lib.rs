@@ -142,8 +142,11 @@ fn expand_mapping(arguments: TokenStream, item: TokenStream, method: HttpMethod)
 /// back to the model for another round.
 ///
 /// Parameters are derived from the function signature and exposed to the model
-/// as a JSON Schema. The return value is serialized to JSON and fed back to the
-/// model.
+/// as a JSON Schema. Extra arguments are rejected. Ordinary outputs are serialized
+/// to JSON. For explicit `Result<T, E>` returns, only `Ok(T)` is serialized.
+/// Errors must convert into `Box<dyn std::error::Error + Send + Sync>`.
+/// Existing `ToolError` values propagate unchanged. Use the name `Result`
+/// in the signature so the macro can recognize fallible tools.
 ///
 /// A parameter's schema entry defaults to its Rust type. Describe a parameter
 /// for the model with `#[param(description = "...")]`, and override whether it

@@ -21,22 +21,6 @@ impl Drop for TestWorkspace {
     }
 }
 
-#[test]
-fn built_in_schema_preserves_argument_constraints() {
-    let workspace = TestWorkspace::new();
-    let schema = TerminalTool::new(&workspace.0).unwrap().spec().input_schema;
-    assert_eq!(schema["required"], json!(["command"]));
-    assert_eq!(schema["additionalProperties"], false);
-    assert!(schema.get("$schema").is_none());
-    assert!(schema.get("title").is_none());
-    let fields = &schema["properties"];
-    assert!(fields["cwd"].get("default").is_none());
-    assert_eq!(fields["timeout_ms"]["type"], "integer");
-    assert_eq!(fields["timeout_ms"]["minimum"], 1);
-    assert!(fields["timeout_ms"]["description"].is_string());
-    assert!(fields["timeout_ms"].get("format").is_none());
-}
-
 async fn call(tool: impl Tool, args: Value) -> Value {
     serde_json::from_str(&tool.call(args).await.unwrap()).unwrap()
 }
@@ -202,4 +186,17 @@ async fn workspace_mutations_reject_symlinks_and_clean_up_failed_directory_copie
             .is_err()
     );
     assert!(!workspace.0.join("copy").exists());
+}
+
+#[tokio::test]
+async fn distinguishes_invalid_patterns_from_io_failures() {
+    let dir = TestWorkspace::new();
+    let grep = GrepTool::new(&dir.0).unwrap();
+    assert!(matches!(
+        grep.call(json!({"pattern":"["})).await,
+        Err(crate::ToolError::InvalidArguments { .. })
+    ));
+    assert!(
+        matches!(grep.call(json!({"pattern":"x","path":"missing"})).await,Err(crate::ToolError::Other{source,..}) if source.is::<std::io::Error>())
+    );
 }

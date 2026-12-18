@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 pub use shell::Shell;
 use tokio::io::AsyncReadExt;
 
-use super::workspace::{Workspace, error, validate_relative};
+use super::workspace::{Workspace, resolve};
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "terminal";
@@ -79,23 +79,31 @@ impl Tool for TerminalTool {
 
 async fn run(root: &Path, args: Arguments, shell: Shell) -> Result<String, ToolError> {
     if args.command.trim().is_empty() {
-        return Err(error(NAME, "command must not be empty"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "command must not be empty",
+        ));
     }
     let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     if timeout_ms == 0 {
-        return Err(error(NAME, "timeout_ms must be positive"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "timeout_ms must be positive",
+        ));
     }
     if timeout_ms > MAX_TIMEOUT_MS {
-        return Err(error(
+        return Err(ToolError::invalid_arguments(
             NAME,
             format!("timeout_ms must be at most {MAX_TIMEOUT_MS}"),
         ));
     }
 
-    validate_relative(&args.cwd, NAME).map_err(|err| error(NAME, err))?;
-    let cwd = root.join(&args.cwd);
+    let cwd = resolve(root, &args.cwd, NAME)?;
     if !cwd.is_dir() {
-        return Err(error(NAME, "cwd must be a directory inside the workspace"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "cwd must be a directory inside the workspace",
+        ));
     }
 
     let mut child = shell
@@ -106,17 +114,20 @@ async fn run(root: &Path, args: Arguments, shell: Shell) -> Result<String, ToolE
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|err| error(NAME, err))?;
+        .map_err(|err| ToolError::other(NAME, err))?;
 
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let execution = async { tokio::try_join!(capture(stdout), capture(stderr), child.wait()) };
     let (stdout_bytes, stderr_bytes, status) =
         match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), execution).await {
-            Ok(result) => result.map_err(|err| error(NAME, err))?,
+            Ok(result) => result.map_err(|err| ToolError::other(NAME, err))?,
             Err(_) => {
-                child.kill().await.map_err(|err| error(NAME, err))?;
-                return Err(error(
+                child
+                    .kill()
+                    .await
+                    .map_err(|err| ToolError::other(NAME, err))?;
+                return Err(ToolError::execution(
                     NAME,
                     format!("command timed out after {timeout_ms} ms and was killed"),
                 ));

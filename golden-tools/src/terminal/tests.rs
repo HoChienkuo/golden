@@ -153,3 +153,44 @@ async fn powershell_native_failure_and_recovery() {
         assert_eq!(recovered["output"].as_str().unwrap().trim(), "中文 测试");
     }
 }
+
+#[test]
+fn built_in_schema_preserves_argument_constraints() {
+    let workspace = tempfile::tempdir().unwrap();
+    let schema = TerminalTool::new(workspace.path())
+        .unwrap()
+        .spec()
+        .input_schema;
+    assert_eq!(schema["required"], json!(["command"]));
+    assert_eq!(schema["additionalProperties"], false);
+    assert!(schema.get("$schema").is_none());
+    assert!(schema.get("title").is_none());
+    let fields = &schema["properties"];
+    assert!(fields["cwd"].get("default").is_none());
+    assert_eq!(fields["timeout_ms"]["type"], "integer");
+    assert_eq!(fields["timeout_ms"]["minimum"], 1);
+    assert!(fields["timeout_ms"]["description"].is_string());
+    assert!(fields["timeout_ms"].get("format").is_none());
+}
+
+#[tokio::test]
+async fn rejects_invalid_working_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = TerminalTool::new(dir.path()).unwrap();
+    std::fs::write(dir.path().join("file"), "").unwrap();
+    for cwd in ["..", "file"] {
+        assert!(matches!(
+            tool.call(json!({"command":"echo ok","cwd":cwd})).await,
+            Err(ToolError::InvalidArguments { .. })
+        ));
+    }
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+        assert!(matches!(
+            tool.call(json!({"command":"echo ok","cwd":"link"})).await,
+            Err(ToolError::InvalidArguments { .. })
+        ));
+    }
+}

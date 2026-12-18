@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::mutation::path_for_mutation;
-use super::workspace::{Workspace, error};
+use crate::workspace::Workspace;
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "create_directory";
@@ -48,6 +48,6 @@ impl Tool for CreateDirectoryTool {
 
 fn create_directory(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let path = path_for_mutation(root, &args.path, NAME)?;
-    fs::create_dir_all(path).map_err(|err| error(NAME, err))?;
+    fs::create_dir_all(path).map_err(|err| ToolError::other(NAME, err))?;
     Ok(json!({ "path": args.path }).to_string())
 }

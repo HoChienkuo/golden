@@ -5,7 +5,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::workspace::error;
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "fetch";
@@ -97,16 +96,27 @@ impl Tool for FetchTool {
 
 async fn fetch(client: &reqwest::Client, args: Arguments) -> Result<String, ToolError> {
     let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+    if timeout_ms == 0 {
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "timeout_ms must be positive",
+        ));
+    }
     if timeout_ms > MAX_TIMEOUT_MS {
-        return Err(error(
+        return Err(ToolError::invalid_arguments(
             NAME,
             format!("timeout_ms must be at most {MAX_TIMEOUT_MS}"),
         ));
     }
-    check_scheme(&args.url)
-        .map_err(|err| error(NAME, format!("url is not a valid absolute URL: {err}")))?;
-
-    let mut url = args.url.clone();
+    let parsed =
+        reqwest::Url::parse(&args.url).map_err(|err| ToolError::invalid_arguments(NAME, err))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "only http and https URLs are supported",
+        ));
+    }
+    let mut url = parsed.to_string();
     let mut response;
     let mut status;
     let mut redirects = 0;
@@ -116,33 +126,30 @@ async fn fetch(client: &reqwest::Client, args: Arguments) -> Result<String, Tool
             .get(&url)
             .headers(request_headers())
             .timeout(Duration::from_millis(timeout_ms));
-        response = match request.send().await {
-            Ok(response) => response,
-            Err(err) => {
-                return Err(error(
-                    NAME,
-                    format!("GET {url} failed: {err}; check the URL and network access"),
-                ));
-            }
-        };
+        response = request
+            .send()
+            .await
+            .map_err(|err| ToolError::other(NAME, err))?;
 
         status = response.status();
         if status.is_redirection() {
             let Some(location) = response.headers().get(LOCATION) else {
-                return Err(error(
+                return Err(ToolError::execution(
                     NAME,
                     format!("{status} from {url} did not include a Location header"),
                 ));
             };
-            let location = location.to_str().map_err(|err| error(NAME, err))?;
+            let location = location
+                .to_str()
+                .map_err(|err| ToolError::other(NAME, err))?;
             url = response
                 .url()
                 .join(location)
-                .map_err(|err| error(NAME, err))?
+                .map_err(|err| ToolError::other(NAME, err))?
                 .to_string();
             redirects += 1;
             if redirects > MAX_REDIRECTS {
-                return Err(error(
+                return Err(ToolError::execution(
                     NAME,
                     format!(
                         "more than {MAX_REDIRECTS} redirects while fetching {}",
@@ -153,7 +160,10 @@ async fn fetch(client: &reqwest::Client, args: Arguments) -> Result<String, Tool
             continue;
         }
         if !status.is_success() {
-            return Err(error(NAME, format!("GET {url} returned {status}")));
+            return Err(ToolError::execution(
+                NAME,
+                format!("GET {url} returned {status}"),
+            ));
         }
         break;
     }
@@ -169,7 +179,11 @@ async fn fetch(client: &reqwest::Client, args: Arguments) -> Result<String, Tool
     let mut bytes = Vec::new();
     while bytes.len() < MAX_RESPONSE_BYTES {
         let limit = (MAX_RESPONSE_BYTES - bytes.len()) as u64;
-        let Some(chunk) = response.chunk().await.map_err(|err| error(NAME, err))? else {
+        let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|err| ToolError::other(NAME, err))?
+        else {
             break;
         };
         if chunk.len() as u64 > limit {
@@ -189,7 +203,7 @@ async fn fetch(client: &reqwest::Client, args: Arguments) -> Result<String, Tool
     {
         (text, "text")
     } else {
-        return Err(error(
+        return Err(ToolError::execution(
             NAME,
             format!("{final_url} returned unsupported content type '{content_type}'"),
         ));
@@ -213,7 +227,10 @@ fn check_scheme(url: &str) -> Result<(), ToolError> {
     if lowered.starts_with("http://") || lowered.starts_with("https://") {
         Ok(())
     } else {
-        Err(error(NAME, "only http and https URLs are supported"))
+        Err(ToolError::execution(
+            NAME,
+            "only http and https URLs are supported",
+        ))
     }
 }
 
@@ -645,7 +662,9 @@ mod tests {
             .unwrap();
         match tool.call(args).await {
             Ok(text) => Ok(serde_json::from_str(&text).expect("tool result is JSON")),
-            Err(ToolError::Execution { message, .. }) => Err(message),
+            Err(
+                ToolError::Execution { message, .. } | ToolError::InvalidArguments { message, .. },
+            ) => Err(message),
             Err(err) => panic!("unexpected error variant: {err:?}"),
         }
     }
@@ -729,10 +748,13 @@ mod tests {
             .unwrap_err();
         assert!(message.contains("404"));
 
-        let message = call(json!({ "url": "http://127.0.0.1:9/", "timeout_ms": 500 }))
+        let err = FetchTool::new()
+            .with_http_client_builder(reqwest::Client::builder().no_proxy())
+            .unwrap()
+            .call(json!({"url":"http://127.0.0.1:9/","timeout_ms":500}))
             .await
             .unwrap_err();
-        assert!(message.contains("check the URL and network access"));
+        assert!(matches!(err,ToolError::Other{source,..} if source.is::<reqwest::Error>()));
     }
 
     #[test]

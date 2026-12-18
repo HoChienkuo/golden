@@ -2,15 +2,13 @@
 //!
 //! The `web` feature provides the annotation-driven HTTP runtime: routing,
 //! application bootstrap, request extraction, and response helpers. The
-//! `agent` feature provides the provider-neutral tool contract: [`ToolSpec`],
-//! the [`Tool`] trait, `inventory` registration, and [`ToolError`]. Both are
-//! enabled by default; consumers that need only one domain can disable the
-//! other to skip its dependencies.
+//! optional `tool` feature provides the tool contract and registration.
+//! Only `web` is enabled by default.
 
-#[cfg(feature = "agent")]
+#[cfg(feature = "tool")]
 pub mod tool;
 
-#[cfg(feature = "agent")]
+#[cfg(feature = "tool")]
 pub use tool::{
     FromToolSpec, Tool, ToolDefinition, ToolError, ToolSpec, input_schema, parse_arguments,
     registered_tools, render_tools, tool_specs,
@@ -47,12 +45,16 @@ pub use routing::{RouteDefinition, create_router};
 
 #[doc(hidden)]
 pub mod __private {
+    #[cfg(feature = "tool")]
+    pub use crate::tool::{ToolDefinition, input_schema};
     #[cfg(feature = "web")]
     pub use axum;
     pub use inventory;
     pub use serde;
     #[cfg(feature = "web")]
     pub use validator;
+    #[cfg(feature = "tool")]
+    pub use {futures_util, schemars, serde_json};
 }
 
 /// Common web types used by GoldenBoot handlers.

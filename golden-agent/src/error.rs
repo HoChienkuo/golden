@@ -44,28 +44,9 @@ pub enum Error {
     #[error("invalid sse data: {0}")]
     Stream(String),
 
-    /// A tool call named a tool that is not available to the agent.
-    #[error("unknown tool: {name}")]
-    UnknownTool {
-        /// The requested tool name.
-        name: String,
-    },
-
-    /// Two registered tools share the same name.
-    #[error("duplicate tool name: {name}")]
-    DuplicateTool {
-        /// The duplicated tool name.
-        name: String,
-    },
-
-    /// A tool could not be executed.
-    #[error("tool `{name}` failed: {message}")]
-    Tool {
-        /// The tool name.
-        name: String,
-        /// A description of the failure.
-        message: String,
-    },
+    /// A tool could not be resolved or executed.
+    #[error("{0}")]
+    Tool(#[from] ToolError),
 
     /// The agent reached its step limit without finishing.
     #[error("agent reached the maximum of {steps} steps")]
@@ -97,31 +78,6 @@ pub enum Error {
         /// The error message.
         message: String,
     },
-}
-
-/// Maps a contract-level [`ToolError`] onto the matching aggregate variant, so
-/// existing handlers keep seeing [`Error::Tool`] and [`Error::DuplicateTool`].
-impl From<ToolError> for Error {
-    fn from(error: ToolError) -> Self {
-        match error {
-            ToolError::Duplicate { name } => Self::DuplicateTool {
-                name: name.into_owned(),
-            },
-            ToolError::Execution { name, message }
-            | ToolError::InvalidArguments { name, message } => Self::Tool {
-                name: name.into_owned(),
-                message,
-            },
-            ToolError::Other { name, source } => Self::Tool {
-                name: name.into_owned(),
-                message: source.to_string(),
-            },
-            _ => Self::Tool {
-                name: String::from("tool"),
-                message: error.to_string(),
-            },
-        }
-    }
 }
 
 /// The OpenAI-style error response body.
@@ -159,6 +115,15 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_source_chain_survives_conversion() {
+        use std::error::Error as _;
+        let error = Error::from(ToolError::other("read", std::io::Error::other("failed")));
+        let tool = error.source().unwrap().downcast_ref::<ToolError>().unwrap();
+        assert_eq!(tool.name(), "read");
+        assert!(tool.source().unwrap().is::<std::io::Error>());
+    }
 
     #[test]
     fn anthropic_error_body_preserves_provider_message() {

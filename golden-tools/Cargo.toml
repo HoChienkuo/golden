@@ -10,11 +10,12 @@ repository.workspace = true
 [features]
 default = ["fs", "terminal", "fetch"]
 fs = ["dep:globset", "dep:ignore", "dep:regex", "dep:tempfile"]
-terminal = ["dep:windows-sys"]
+terminal = ["dep:windows-sys", "tokio/io-util"]
 fetch = ["dep:reqwest"]
 
 [dependencies]
-golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-features = false, features = ["agent"] }
+golden-macros = { version = "0.1.13", path = "../golden-macros", default-features = false, features = ["agent"] }
+golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-features = false, features = ["tool"] }
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
@@ -27,6 +28,7 @@ tempfile = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 
 [dev-dependencies]
+tempfile.workspace = true
 uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]

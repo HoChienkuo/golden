@@ -19,23 +19,18 @@ pub fn golden_boot() -> syn::Result<TokenStream> {
     }
 }
 
-pub fn golden_agent() -> syn::Result<TokenStream> {
-    match crate_name("golden-agent") {
-        // A bare `crate` would break in this crate's own examples and tests,
-        // which are separate crates. `::golden_agent` resolves everywhere: the
-        // lib aliases itself with `extern crate self as golden_agent`, and
-        // examples/tests see the lib as an extern crate.
-        Ok(FoundCrate::Itself) => Ok(quote!(::golden_agent)),
-
-        Ok(FoundCrate::Name(name)) => {
-            let identifier = format_ident!("{}", name.replace('-', "_"));
-
-            Ok(quote!(::#identifier))
-        }
-
-        Err(error) => Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
-            format!("unable to locate the `golden-agent` crate: {error}"),
-        )),
+pub fn tool_root() -> syn::Result<TokenStream> {
+    for package in ["golden-tools", "golden-agent", "golden-kernel"] {
+        let name = match crate_name(package) {
+            Ok(FoundCrate::Itself) => package.to_owned(),
+            Ok(FoundCrate::Name(name)) => name,
+            Err(_) => continue,
+        };
+        let ident = format_ident!("{}", name.replace('-', "_"));
+        return Ok(quote!(::#ident));
     }
+    Err(syn::Error::new(
+        proc_macro2::Span::call_site(),
+        "expected golden-tools, golden-agent or golden-kernel with the tool feature",
+    ))
 }

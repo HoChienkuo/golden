@@ -676,13 +676,13 @@ async fn tool_failures_are_reported_to_the_model_or_abort_both_paths() {
             };
             let history = model.follow_up.lock().unwrap();
             if abort {
-                assert!(matches!(outcome,Err(Error::UnknownTool{name}) if name=="calculate"));
+                assert!(
+                    matches!(outcome,Err(Error::Tool(ToolError::Unknown{name})) if name=="calculate")
+                );
                 assert!(history.is_empty());
             } else {
                 outcome.unwrap();
-                let error = Error::UnknownTool {
-                    name: "calculate".into(),
-                };
+                let error = Error::from(ToolError::unknown("calculate"));
                 assert_eq!(
                     history.last(),
                     Some(&Message::tool_error("id", format!("Error: {error}")))
@@ -787,7 +787,7 @@ async fn malformed_json_never_reaches_the_tool_but_empty_arguments_are_allowed()
     let mut call = FinishedModel::call();
     call.arguments = "{".into();
     assert!(
-        matches!(handler.handle(call.clone()).await,Err(Error::Tool{name,..}) if name=="calculate")
+        matches!(handler.handle(call.clone()).await,Err(Error::Tool(ToolError::InvalidArguments{name,..})) if name=="calculate")
     );
     assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
     call.arguments = "  ".into();

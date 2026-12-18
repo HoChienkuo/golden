@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::workspace::{Workspace, error, relative_path, resolve, walk};
+use crate::workspace::{Workspace, relative_path, resolve, walk};
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "find_path";
@@ -52,21 +52,27 @@ impl Tool for FindPathTool {
 fn find_path(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let directory = resolve(root, &args.path, NAME)?;
     if !directory.is_dir() {
-        return Err(error(NAME, "search path must be a directory"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "search path must be a directory",
+        ));
     }
     if args.pattern.is_empty() || args.pattern.len() > 4096 {
-        return Err(error(NAME, "glob must contain 1 to 4096 bytes"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "glob must contain 1 to 4096 bytes",
+        ));
     }
     let matcher = GlobBuilder::new(&args.pattern)
         .literal_separator(true)
         .backslash_escape(true)
         .build()
-        .map_err(|err| error(NAME, err))?
+        .map_err(|err| ToolError::invalid_arguments(NAME, err))?
         .compile_matcher();
 
     let mut paths = Vec::new();
     for entry in walk(&directory) {
-        let entry = entry.map_err(|err| error(NAME, err))?;
+        let entry = entry.map_err(|err| ToolError::other(NAME, err))?;
         if entry.depth() == 0
             || !matcher.is_match(entry.path().strip_prefix(&directory).expect("walked path"))
         {

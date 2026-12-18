@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::workspace::{Workspace, error, resolve};
+use crate::workspace::{Workspace, resolve};
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "read_file";
@@ -58,16 +58,19 @@ fn read_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let start = args.start_line.unwrap_or(1);
     let end = args.end_line.unwrap_or(usize::MAX);
     if start == 0 || end < start {
-        return Err(error(
+        return Err(ToolError::invalid_arguments(
             NAME,
             "line numbers must satisfy 1 <= start_line <= end_line",
         ));
     }
     let path = resolve(root, &args.path, NAME)?;
     if !path.is_file() {
-        return Err(error(NAME, "path must be a regular file"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "path must be a regular file",
+        ));
     }
-    let mut reader = BufReader::new(File::open(path).map_err(|err| error(NAME, err))?);
+    let mut reader = BufReader::new(File::open(path).map_err(|err| ToolError::other(NAME, err))?);
     let mut content = String::new();
     let mut buffer = Vec::new();
     let mut last_line = None;
@@ -76,7 +79,7 @@ fn read_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
         if number - 1 == start.saturating_add(MAX_LINES - 1) {
             truncated = !reader
                 .fill_buf()
-                .map_err(|err| error(NAME, err))?
+                .map_err(|err| ToolError::other(NAME, err))?
                 .is_empty();
             break;
         }
@@ -86,19 +89,21 @@ fn read_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
             .by_ref()
             .take((MAX_BYTES + 1) as u64)
             .read_until(b'\n', &mut buffer)
-            .map_err(|err| error(NAME, err))?;
+            .map_err(|err| ToolError::other(NAME, err))?;
         if length == 0 {
             break;
         }
         if length > MAX_BYTES {
             if number < start {
                 if !buffer.ends_with(b"\n") {
-                    reader.skip_until(b'\n').map_err(|err| error(NAME, err))?;
+                    reader
+                        .skip_until(b'\n')
+                        .map_err(|err| ToolError::other(NAME, err))?;
                 }
                 continue;
             }
             if content.is_empty() {
-                return Err(error(
+                return Err(ToolError::execution(
                     NAME,
                     format!("line {number} exceeds {MAX_BYTES} bytes"),
                 ));
@@ -114,9 +119,9 @@ fn read_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
             break;
         }
         if buffer.contains(&0) {
-            return Err(error(NAME, "file contains binary data"));
+            return Err(ToolError::execution(NAME, "file contains binary data"));
         }
-        content.push_str(std::str::from_utf8(&buffer).map_err(|err| error(NAME, err))?);
+        content.push_str(std::str::from_utf8(&buffer).map_err(|err| ToolError::other(NAME, err))?);
         last_line = Some(number);
     }
 

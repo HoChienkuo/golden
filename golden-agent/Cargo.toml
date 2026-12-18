@@ -19,17 +19,14 @@ futures-util.workspace = true
 bytes.workspace = true
 async-trait.workspace = true
 async-stream.workspace = true
-inventory.workspace = true
+
 golden-macros = { version = "0.1.13", path = "../golden-macros", features = ["agent"] }
-golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-features = false, features = ["agent"] }
-golden-tools = { version = "0.1.13", path = "../golden-tools", optional = true }
+golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-features = false, features = ["tool"] }
 sqlx = { workspace = true, optional = true}
 uuid.workspace = true
 
 
 [features]
-default = ["builtin-tools"]
-builtin-tools = ["dep:golden-tools"]
 persistence-sqlite = ["dep:sqlx", "sqlx/sqlite"]
 persistence-mysql = ["dep:sqlx", "sqlx/mysql"]
 persistence-postgres = ["dep:sqlx", "sqlx/postgres"]

@@ -10,6 +10,12 @@ use std::borrow::Cow;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ToolError {
+    /// The requested tool is unavailable.
+    #[error("unknown tool: {name}")]
+    Unknown {
+        /// The requested name.
+        name: Cow<'static, str>,
+    },
     /// The tool itself failed while running.
     #[error("tool `{name}` failed: {message}")]
     Execution {
@@ -45,6 +51,42 @@ pub enum ToolError {
 }
 
 impl ToolError {
+    /// Preserves existing tool failures and wraps errors from fallible tool functions.
+    #[doc(hidden)]
+    pub fn from_result(
+        name: &'static str,
+        error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        match error.into().downcast::<Self>() {
+            Ok(error) => *error,
+            Err(source) => Self::Other {
+                name: name.into(),
+                source,
+            },
+        }
+    }
+
+    /// Returns the name associated with this failure.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Unknown { name }
+            | Self::Duplicate { name }
+            | Self::Execution { name, .. }
+            | Self::InvalidArguments { name, .. }
+            | Self::Other { name, .. } => name,
+        }
+    }
+
+    /// Reports a missing tool.
+    pub fn unknown(name: impl Into<Cow<'static, str>>) -> Self {
+        Self::Unknown { name: name.into() }
+    }
+
+    /// Reports a conflicting registration.
+    pub fn duplicate(name: impl Into<Cow<'static, str>>) -> Self {
+        Self::Duplicate { name: name.into() }
+    }
+
     /// Builds an [`Execution`](Self::Execution) error.
     pub fn execution(name: impl Into<Cow<'static, str>>, message: impl std::fmt::Display) -> Self {
         Self::Execution {

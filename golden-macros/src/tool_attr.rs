@@ -24,11 +24,11 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
         .unwrap_or_else(|| extract_docs(&function));
     let return_direct = attributes.return_direct;
 
-    let golden_agent = crate::crate_path::golden_agent()?;
+    let tool_root = crate::crate_path::tool_root()?;
 
     // Parameter names and their types, used to deserialize the call arguments.
     let params = collect_params(&function)?;
-    let schemars = quote!(#golden_agent::__private::schemars).to_string();
+    let schemars = quote!(#tool_root::__private::schemars).to_string();
     let fields = params.iter().map(|param| {
         let Param {
             name,
@@ -53,73 +53,66 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
     // reaches the emitted function, where rustc would report `unused attribute`.
     strip_param_attributes(&mut function);
 
-    // The return type, used to type the output. Defaults to serde_json::Value.
-    let return_ty = match &function.sig.output {
-        ReturnType::Default => quote!(#golden_agent::__private::serde_json::Value),
-        ReturnType::Type(_, ty) => quote!(#ty),
+    let required = params.iter().map(|param| {
+        param
+            .required
+            .unwrap_or_else(|| !type_named(&param.ty, "Option"))
+    });
+    let unwrap_result = match &function.sig.output {
+        ReturnType::Type(_, ty) if type_named(ty, "Result") => Some(quote! {
+            .map_err(|err| #tool_root::ToolError::from_result(#tool_name, err))?
+        }),
+        _ => None,
     };
 
     Ok(quote! {
         #function
 
         #[doc(hidden)]
-        fn #schema_ident() -> #golden_agent::__private::serde_json::Value {
+        fn #schema_ident() -> #tool_root::__private::serde_json::Value {
             #[allow(dead_code)]
-            #[derive(#golden_agent::__private::schemars::JsonSchema)]
-            #[schemars(crate = #schemars)]
+            #[derive(#tool_root::__private::schemars::JsonSchema)]
+            #[schemars(crate = #schemars, deny_unknown_fields)]
             struct __GoldenToolArguments {
                 #(#fields,)*
             }
-            #golden_agent::__private::input_schema::<__GoldenToolArguments>()
+            #tool_root::__private::input_schema::<__GoldenToolArguments>()
         }
 
         #[doc(hidden)]
         fn #register_ident(
-            __golden_args: #golden_agent::__private::serde_json::Value,
-        ) -> #golden_agent::__private::futures_util::future::BoxFuture<
+            __golden_args: #tool_root::__private::serde_json::Value,
+        ) -> #tool_root::__private::futures_util::future::BoxFuture<
             'static,
-            ::std::result::Result<String, #golden_agent::ToolError>,
+            ::std::result::Result<String, #tool_root::ToolError>,
         > {
             ::std::boxed::Box::pin(async move {
-                // Deserialize each parameter from the JSON arguments object.
-                let __golden_args_obj = __golden_args
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default();
-
+                let mut __golden_args_obj: #tool_root::__private::serde_json::Map<::std::string::String,#tool_root::__private::serde_json::Value> =
+                    #tool_root::parse_arguments(#tool_name,__golden_args)?;
                 #(
-                    let #param_names: #param_types =
-                        match #golden_agent::__private::serde_json::from_value(
-                            __golden_args_obj.get(stringify!(#param_names)).cloned().unwrap_or(#golden_agent::__private::serde_json::Value::Null)
-                        ) {
-                            ::std::result::Result::Ok(v) => v,
-                            ::std::result::Result::Err(e) => {
-                                return ::std::result::Result::Err(
-                                    #golden_agent::ToolError::invalid_arguments(
-                                        #tool_name,
-                                        e.to_string(),
-                                    )
-                                );
-                            }
-                        };
+                    let #param_names: #param_types = {
+                        let key = stringify!(#param_names);
+                        let value = __golden_args_obj.remove(key);
+                        if #required && value.is_none() {
+                            return Err(#tool_root::ToolError::invalid_arguments(#tool_name,format!("missing argument: {}",key)));
+                        }
+                        #tool_root::__private::serde_json::from_value(value.unwrap_or_default())
+                            .map_err(|err| #tool_root::ToolError::invalid_arguments(#tool_name,format!("{}: {}",key,err)))?
+                    };
                 )*
-
-                // Run the function to completion.
-                let __golden_output: #return_ty = #function_name(#(#param_names,)*).await;
+                if let Some(key) = __golden_args_obj.keys().next() {
+                    return Err(#tool_root::ToolError::invalid_arguments(#tool_name,format!("unknown argument: {}",key)));
+                }
+                let __golden_output = #function_name(#(#param_names,)*).await #unwrap_result;
 
                 // Serialize the result back to a JSON string.
-                #golden_agent::__private::serde_json::to_string(&__golden_output)
-                    .map_err(|e| {
-                        #golden_agent::ToolError::execution(
-                            #tool_name,
-                            format!("failed to serialize result: {e}"),
-                        )
-                    })
+                #tool_root::__private::serde_json::to_string(&__golden_output)
+                    .map_err(|err| #tool_root::ToolError::other(#tool_name,err))
             })
         }
 
-        #golden_agent::__private::inventory::submit! {
-            #golden_agent::__private::ToolDefinition {
+        #tool_root::__private::inventory::submit! {
+            #tool_root::__private::ToolDefinition {
                 name: #tool_name,
                 description: #description,
                 schema: #schema_ident,
@@ -281,6 +274,19 @@ fn strip_param_attributes(function: &mut ItemFn) {
         };
 
         pat_type.attrs.retain(|attr| !attr.path().is_ident("param"));
+    }
+}
+
+fn type_named(ty: &Type, name: &str) -> bool {
+    match ty {
+        Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == name),
+        Type::Paren(inner) => type_named(&inner.elem, name),
+        Type::Group(inner) => type_named(&inner.elem, name),
+        _ => false,
     }
 }
 

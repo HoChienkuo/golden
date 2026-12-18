@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::mutation::path_for_mutation;
-use super::workspace::{Workspace, error};
+use crate::workspace::Workspace;
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "delete_path";
@@ -51,7 +51,7 @@ impl Tool for DeletePathTool {
 
 fn delete_path(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let path = path_for_mutation(root, &args.path, NAME)?;
-    let metadata = fs::symlink_metadata(&path).map_err(|err| error(NAME, err))?;
+    let metadata = fs::symlink_metadata(&path).map_err(|err| ToolError::other(NAME, err))?;
     let result = if metadata.is_file() {
         fs::remove_file(path)
     } else if metadata.is_dir() && args.recursive {
@@ -59,8 +59,11 @@ fn delete_path(root: &Path, args: Arguments) -> Result<String, ToolError> {
     } else if metadata.is_dir() {
         fs::remove_dir(path)
     } else {
-        return Err(error(NAME, "path must be a regular file or directory"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "path must be a regular file or directory",
+        ));
     };
-    result.map_err(|err| error(NAME, err))?;
+    result.map_err(|err| ToolError::other(NAME, err))?;
     Ok(json!({ "path": args.path, "deleted": true }).to_string())
 }

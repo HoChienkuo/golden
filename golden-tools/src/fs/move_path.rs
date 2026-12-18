@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, require_missing};
-use super::workspace::{Workspace, error};
+use crate::workspace::Workspace;
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "move_path";
@@ -51,14 +51,20 @@ impl Tool for MovePathTool {
 fn move_path(root: &Path, args: Arguments) -> Result<String, ToolError> {
     let source = path_for_mutation(root, &args.source, NAME)?;
     let destination = path_for_mutation(root, &args.destination, NAME)?;
-    let metadata = fs::symlink_metadata(&source).map_err(|err| error(NAME, err))?;
+    let metadata = fs::symlink_metadata(&source).map_err(|err| ToolError::other(NAME, err))?;
     if !metadata.is_file() && !metadata.is_dir() {
-        return Err(error(NAME, "source must be a regular file or directory"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "source must be a regular file or directory",
+        ));
     }
     if destination.starts_with(&source) {
-        return Err(error(NAME, "destination must be outside the source"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "destination must be outside the source",
+        ));
     }
     require_missing(&destination, NAME)?;
-    fs::rename(source, destination).map_err(|err| error(NAME, err))?;
+    fs::rename(source, destination).map_err(|err| ToolError::other(NAME, err))?;
     Ok(json!({ "source": args.source, "destination": args.destination }).to_string())
 }

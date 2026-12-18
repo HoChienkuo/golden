@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::workspace::{Workspace, error, resolve};
+use crate::workspace::{Workspace, resolve};
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "list_directory";
@@ -61,13 +61,15 @@ fn list_directory(root: &Path, args: Arguments) -> Result<String, ToolError> {
 
     let mut entries = Vec::new();
     let mut truncated = false;
-    for entry in fs::read_dir(directory).map_err(tool_error)? {
-        let entry = entry.map_err(tool_error)?;
+    for entry in fs::read_dir(directory).map_err(|err| ToolError::other(NAME, err))? {
+        let entry = entry.map_err(|err| ToolError::other(NAME, err))?;
         if entries.len() == MAX_ENTRIES {
             truncated = true;
             break;
         }
-        let file_type = entry.file_type().map_err(tool_error)?;
+        let file_type = entry
+            .file_type()
+            .map_err(|err| ToolError::other(NAME, err))?;
         let kind = if file_type.is_dir() {
             "directory"
         } else if file_type.is_file() {
@@ -89,8 +91,4 @@ fn list_directory(root: &Path, args: Arguments) -> Result<String, ToolError> {
         path
     };
     Ok(json!({ "path": path, "entries": entries, "truncated": truncated }).to_string())
-}
-
-fn tool_error(message: impl std::fmt::Display) -> ToolError {
-    error(NAME, message)
 }

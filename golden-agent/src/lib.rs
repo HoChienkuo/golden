@@ -11,7 +11,7 @@ mod error;
 pub mod llm;
 pub mod store;
 
-/// The tool contract, re-exported from the kernel's `agent` domain.
+/// The tool contract, re-exported from the kernel's `tool` domain.
 pub mod tool {
     pub use golden_kernel::tool::{
         FromToolSpec, Tool, ToolDefinition, ToolError, ToolSpec, input_schema, parse_arguments,
@@ -19,15 +19,7 @@ pub mod tool {
     };
 }
 
-/// Built-in tools, re-exported from `golden-tools` while the `builtin-tools`
-/// feature is enabled.
-#[cfg(feature = "builtin-tools")]
-pub use golden_tools::{
-    CopyPathTool, CreateDirectoryTool, DeletePathTool, EditFileTool, FetchTool, FindPathTool,
-    GrepTool, ListDirectoryTool, MovePathTool, ReadFileTool, Shell, TerminalTool, WriteFileTool,
-};
-
-/// The HTTP client version used by providers and FetchTool.
+/// The HTTP client version used by providers.
 ///
 /// Import `golden_agent::reqwest` to use the same client type as the providers.
 /// To enable extra features, depend on the same reqwest 0.12 release with
@@ -62,13 +54,7 @@ pub use schemars::JsonSchema;
 pub use golden_macros::tool;
 
 #[doc(hidden)]
-pub mod __private {
-    pub use crate::tool::{ToolDefinition, input_schema};
-    pub use futures_util;
-    pub use inventory;
-    pub use schemars;
-    pub use serde_json;
-}
+pub use golden_kernel::__private;
 
 #[cfg(feature = "persistence-mysql")]
 pub use checkpointer::MySqlCheckpointer;

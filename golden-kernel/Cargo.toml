@@ -8,10 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["web", "agent"]
+default = ["web"]
 web = ["dep:axum", "dep:tokio", "dep:validator"]
-agent = ["dep:schemars", "dep:serde_json", "dep:async-trait", "dep:futures-util"]
-all = ["web", "agent"]
+tool = ["dep:schemars", "dep:serde_json", "dep:async-trait", "dep:futures-util"]
+all = ["web", "tool"]
 
 [dependencies]
 axum = { workspace = true, optional = true }

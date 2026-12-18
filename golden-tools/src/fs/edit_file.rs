@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, write_text};
-use super::workspace::{Workspace, error};
+use crate::workspace::Workspace;
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "edit_file";
@@ -53,20 +53,29 @@ impl Tool for EditFileTool {
 
 fn edit_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
     if args.old_text.is_empty() {
-        return Err(error(NAME, "old_text must not be empty"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "old_text must not be empty",
+        ));
     }
     let path = path_for_mutation(root, &args.path, NAME)?;
-    let metadata = fs::symlink_metadata(&path).map_err(|err| error(NAME, err))?;
+    let metadata = fs::symlink_metadata(&path).map_err(|err| ToolError::other(NAME, err))?;
     if !metadata.is_file() {
-        return Err(error(NAME, "path must be a regular file"));
+        return Err(ToolError::invalid_arguments(
+            NAME,
+            "path must be a regular file",
+        ));
     }
-    let mut content = fs::read_to_string(&path).map_err(|err| error(NAME, err))?;
+    let mut content = fs::read_to_string(&path).map_err(|err| ToolError::other(NAME, err))?;
     let Some(start) = content.find(&args.old_text) else {
-        return Err(error(NAME, "old_text was not found"));
+        return Err(ToolError::execution(NAME, "old_text was not found"));
     };
     let end = start + args.old_text.len();
     if content.rfind(&args.old_text) != Some(start) {
-        return Err(error(NAME, "old_text matches more than once"));
+        return Err(ToolError::execution(
+            NAME,
+            "old_text matches more than once",
+        ));
     }
     content.replace_range(start..end, &args.new_text);
     write_text(&path, &content, Some(metadata), NAME)?;

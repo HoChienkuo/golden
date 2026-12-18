@@ -154,9 +154,7 @@ impl ToolHandler for ToolCallTerminal {
         let tool = self
             .tools
             .get(&call.name)
-            .ok_or_else(|| Error::UnknownTool {
-                name: call.name.clone(),
-            })?;
+            .ok_or_else(|| crate::ToolError::unknown(call.name.clone()))?;
 
         let arguments = parse_arguments(&call)?;
         Ok(tool.call(arguments).await?)
@@ -164,15 +162,13 @@ impl ToolHandler for ToolCallTerminal {
 }
 
 /// Parses a tool call's JSON argument string into a value.
-fn parse_arguments(call: &ToolCall) -> Result<Value, Error> {
+fn parse_arguments(call: &ToolCall) -> Result<Value, crate::ToolError> {
     if call.arguments.trim().is_empty() {
         return Ok(Value::Object(serde_json::Map::new()));
     }
 
-    serde_json::from_str(&call.arguments).map_err(|error| Error::Tool {
-        name: call.name.clone(),
-        message: format!("invalid arguments: {error}"),
-    })
+    serde_json::from_str(&call.arguments)
+        .map_err(|error| crate::ToolError::invalid_arguments(call.name.clone(), error))
 }
 
 /// One layer of the tool-call onion.

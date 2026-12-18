@@ -87,10 +87,10 @@ async fn required_and_optional_arguments_match_the_schema() {
 
 #[tokio::test]
 async fn selection_rejects_unknown_names_and_runtime_additions_restore_tools() {
-    use golden_agent::{Error, ToolSet};
+    use golden_agent::{ToolError, ToolSet};
     let all = ToolSet::registered().unwrap();
     assert!(
-        matches!(all.clone().only(["increment", "missing"]), Err(Error::UnknownTool { name }) if name == "missing")
+        matches!(all.clone().only(["increment", "missing"]), Err(ToolError::Unknown { name }) if name == "missing")
     );
     let selected = all.only(["increment", "increment"]).unwrap();
     assert_eq!(selected.len(), 1);
