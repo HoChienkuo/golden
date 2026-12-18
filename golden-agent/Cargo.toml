@@ -25,6 +25,8 @@ golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-feature
 sqlx = { workspace = true, optional = true}
 uuid.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
 
 [features]
 persistence-sqlite = ["dep:sqlx", "sqlx/sqlite"]
