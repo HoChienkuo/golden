@@ -13,6 +13,22 @@
 //!     println!("initializing application");
 //! }
 //! ```
+//!
+//! # JSON request bodies
+//!
+//! A `#[request_body]` parameter must implement `serde::de::DeserializeOwned`.
+//! A type without deserialization support is rejected at compile time.
+//!
+//! ```compile_fail,E0277
+//! # use golden_boot::{__private, ApplicationError, Request, RequestError};
+//! use golden_boot::post_mapping;
+//!
+//! struct NotDeserializable;
+//!
+//! #[post_mapping("/body")]
+//! async fn body(#[request_body] _body: NotDeserializable) {}
+//! # fn main() {}
+//! ```
 
 #[doc(inline)]
 pub use golden_kernel::{

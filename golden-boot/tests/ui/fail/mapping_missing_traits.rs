@@ -1,10 +1,5 @@
 use golden_boot::{get_mapping, post_mapping};
 
-struct NotDeserializable;
-
-#[post_mapping("/body")]
-async fn body(#[request_body] _body: NotDeserializable) {}
-
 #[post_mapping("/validate")]
 async fn validate(#[request_body(validate)] _body: String) {}
 
