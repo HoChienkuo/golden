@@ -23,7 +23,7 @@ pub use reqwest;
 
 pub use tools::{
     CopyPathTool, CreateDirectoryTool, DeletePathTool, EditFileTool, FetchTool, FindPathTool,
-    GrepTool, ListDirectoryTool, MovePathTool, ReadFileTool, TerminalTool, WriteFileTool,
+    GrepTool, ListDirectoryTool, MovePathTool, ReadFileTool, Shell, TerminalTool, WriteFileTool,
 };
 
 pub use agent::{

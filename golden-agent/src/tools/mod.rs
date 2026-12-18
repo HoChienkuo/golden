@@ -23,7 +23,7 @@ pub use grep::GrepTool;
 pub use list_directory::ListDirectoryTool;
 pub use move_path::MovePathTool;
 pub use read_file::ReadFileTool;
-pub use terminal::TerminalTool;
+pub use terminal::{Shell, TerminalTool};
 pub use write_file::WriteFileTool;
 
 #[cfg(test)]
