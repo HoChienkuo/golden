@@ -1,83 +1,63 @@
 # GoldenAgent
 
-GoldenAgent is the agent half of [Golden](https://github.com/HoChienkuo/golden): an annotation-driven
-framework for building LLM applications in Rust. Describe tools next to your code and call chat
-models without hand-wiring the protocol.
-
-This is a long-term project under active development. The roadmap below tracks what is available
-today and what is planned; for runnable code, browse the
-[examples](https://github.com/HoChienkuo/golden/tree/master/golden-agent/examples).
-
 [中文文档](README_zh.md)
+
+GoldenAgent is the Rust agent framework in [Golden](https://github.com/HoChienkuo/golden).
+Register functions with `#[tool]`. The `Agent` runs tools requested by the model and sends the results back.
 
 ## Quick start
 
-Add GoldenAgent to your `Cargo.toml`:
+Add these dependencies to `Cargo.toml` and set `DEEPSEEK_API_KEY` before running the temperature conversion example.
 
 ```toml
 [dependencies]
 golden-agent = "0.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-## Minimal example
-
-Annotate a function with `#[tool]` to expose it to the model, then make one chat call:
-
 ```rust
-use golden_agent::{tool, ChatModel, ChatRequest, DeepSeekLlm, DeepSeekModel, Message};
+use golden_agent::{Agent, ChatRequest, DeepSeekLlm, DeepSeekModel, Message, ToolSet, tool};
 
-/// Get the current weather for a city.
+/// Convert degrees Celsius to Fahrenheit.
 #[tool]
-async fn get_weather(city: String) -> String {
-    format!("{city}: 20°C")
+async fn to_fahrenheit(celsius: f64) -> String {
+    format!("{} °F", celsius * 1.8 + 32.0)
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let request = ChatRequest::new(DeepSeekModel::Flash.as_str())
-        .add_message(Message::user("What's the weather in Beijing?"))
-        .tools(golden_agent::tool_specs()?);
+    let agent = Agent::builder()
+        .model(DeepSeekLlm::from_env())
+        .request(ChatRequest::new(DeepSeekModel::Flash.as_str()))
+        .tools(ToolSet::registered()?)
+        .build()?;
 
-    let response = DeepSeekLlm::from_env().chat(&request).await?;
-    println!("{}", response.text());
+    let result = agent
+        .invoke(Message::user("Use the tool to convert 20 °C to Fahrenheit."))
+        .await?;
+    println!("{}", result.text());
     Ok(())
 }
 ```
 
-This needs `DEEPSEEK_API_KEY` and network access. More examples — the full tool-calling loop and
-streaming — live in
-[`golden-agent/examples`](https://github.com/HoChienkuo/golden/tree/master/golden-agent/examples).
+[More examples](examples)
 
 ## Features
 
-- [x] Non-streaming and streaming chat with shared finish reason handling
-- [x] OpenAI-compatible protocol (OpenAI, DeepSeek, llama.cpp, Ollama)
-- [x] `#[tool]` tool declaration, registration, and per-provider rendering
-- [x] Reasoning / thinking mode (DeepSeek `thinking`, OpenAI `reasoning_effort`, llama.cpp `reasoning_effort` and template controls, Anthropic extended thinking)
-- [x] Provider-neutral Fast Mode (OpenAI `service_tier: "fast"`, Anthropic `speed: "fast"`)
-- [x] Anthropic Messages API
-- [x] Model listing (OpenAI, DeepSeek, Anthropic, llama.cpp, Ollama)
-- [x] Per-call token usage and context occupancy
-- [ ] Google Gemini API
-- [x] String / prompt templates
-- [x] Structured output (`response_format` and typed parsing)
-- [x] Conversation history and context management (`Checkpointer`, InMemory / SQLite / MySQL / PostgreSQL)
-- [x] Long-term memory (`Store` with `remember` / `recall` tools, InMemory / SQLite / MySQL / PostgreSQL)
-- [x] Automatic tool-calling loop (agents)
-- [x] Workspace tools for listing, searching, reading, editing, and managing files and directories
-- [x] Middleware hooks (`Retry`, `DynamicPrompt`) and a default agent system prompt
-- [ ] Sliding window for model context (`SlidingWindow`)
-- [ ] History compaction and summarization (`Summarizer` / compaction middleware)
-- [ ] Stateful tools
-- [ ] MCP tool sources
-- [ ] Web endpoints (HTTP / SSE)
-- [x] Parallel tool execution
-- [ ] Human-in-the-loop (pause a run for confirmation or approval)
-- [ ] RAG / retrieval
-- [ ] Embeddings
-- [ ] Text splitters
-- [ ] Multi-agent orchestration
-- [ ] Model fallback
+- **Models** — Connect to OpenAI, DeepSeek, Anthropic, llama.cpp and Ollama, and list available models.
+- **Chat** — Use streaming or non-streaming responses, prompt templates, structured output, reasoning and fast mode. Support varies by model.
+- **Tools** — Register functions with `#[tool]` and run tools automatically or in parallel. Built-in tools cover file search, file editing and terminal commands.
+- **History and memory** — Save conversations with `Checkpointer` and long-term memory with `Store`. Both support in-memory storage, SQLite, MySQL and PostgreSQL.
+- **Middleware** — Retry requests with `Retry` and adapt system prompts with `DynamicPrompt`.
+- **Usage** — Track token counts and context usage per request.
+
+## Roadmap
+
+- [ ] Gemini support and model fallback
+- [ ] Sliding context windows, history compaction and summaries
+- [ ] Stateful tools, MCP tools and human approval
+- [ ] Text splitting, embeddings and retrieval-augmented generation (RAG)
+- [ ] Multi-agent orchestration and HTTP / SSE endpoints
 
 ## License
 

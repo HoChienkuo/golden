@@ -34,8 +34,11 @@ Golden is an **annotation-driven web and agent framework** for Rust.
 - Preserve the layering: runtime behavior lives in the kernel; `golden-boot` only re-exports.
 - Keep changes minimal and consistent with surrounding code; prefer existing patterns
   (`inventory` registration, `__private` re-export modules) over new dependencies.
-- Keep PRs small and focused; update related docs/READMEs (`README.md`, `README_zh.md`, per-crate
-  READMEs) in the same PR.
+- Keep PRs small and focused.
+- Edit root or per-crate `README.md` and `README_zh.md` files only when explicitly requested
+  or when a change makes existing documentation inaccurate. In the latter case, correct only
+  the affected text. New features, refactoring, bug fixes, and incremental improvements do
+  not by themselves require README updates.
 
 ## Commit messages
 
