@@ -50,7 +50,7 @@ streaming — live in
 
 ## Features
 
-- [x] Non-streaming and streaming chat
+- [x] Non-streaming and streaming chat with shared finish reason handling
 - [x] OpenAI-compatible protocol (OpenAI, DeepSeek, llama.cpp, Ollama)
 - [x] `#[tool]` tool declaration, registration, and per-provider rendering
 - [x] Reasoning / thinking mode (DeepSeek `thinking`, OpenAI `reasoning_effort`, llama.cpp `reasoning_effort` and template controls, Anthropic extended thinking)

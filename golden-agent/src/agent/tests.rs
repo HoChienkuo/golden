@@ -253,3 +253,95 @@ async fn dynamic_prompt_replaces_the_default_without_changing_checkpoint_history
         ]
     );
 }
+
+struct FinishedModel(crate::FinishReason);
+
+impl FinishedModel {
+    fn call() -> ToolCall {
+        ToolCall {
+            id: "id".into(),
+            name: "calculate".into(),
+            arguments: json!({"result":36}).to_string(),
+        }
+    }
+}
+
+#[async_trait]
+impl ChatModel for FinishedModel {
+    async fn chat(&self, _: &ChatRequest) -> Result<ChatResponse, Error> {
+        Ok(ChatResponse {
+            id: "mock".into(),
+            model: "mock".into(),
+            message: Message::assistant("").tool_calls(vec![Self::call()]),
+            finish_reason: Some(self.0.clone()),
+            usage: Some(usage()),
+            inference_speed: None,
+        })
+    }
+
+    fn chat_stream(&self, _: &ChatRequest) -> ChatStream<'_> {
+        Box::pin(futures_util::stream::iter([
+            Ok(ChatEvent::Finish(self.0.clone())),
+            Ok(ChatEvent::Usage(usage())),
+            Ok(ChatEvent::ToolCall(Self::call())),
+        ]))
+    }
+}
+
+#[tokio::test]
+async fn both_paths_reject_filtered_or_truncated_calls_before_execution() {
+    use crate::FinishReason;
+    for reason in [FinishReason::Length, FinishReason::ContentFilter] {
+        let agent = Agent::builder()
+            .model(FinishedModel(reason.clone()))
+            .request(ChatRequest::new("mock"))
+            .tools(ToolSet::new().with_tool(CalculateTool))
+            .build()
+            .unwrap();
+        let mut stream = agent.stream(Message::user("calculate"));
+        let errors = [
+            agent
+                .invoke(Message::user("calculate"))
+                .await
+                .err()
+                .unwrap(),
+            stream.next().await.unwrap().unwrap_err(),
+        ];
+        for error in errors {
+            assert!(matches!(
+                (&reason, error),
+                (FinishReason::Length, Error::OutputTruncated)
+                    | (FinishReason::ContentFilter, Error::ContentFiltered)
+            ));
+        }
+        assert!(stream.next().await.is_none());
+    }
+}
+
+#[test]
+fn finish_reason_compatibility() {
+    use super::{StepAction, resolve_step};
+    use crate::FinishReason::*;
+    for reason in [None, Some(Stop), Some(Other("custom".into()))] {
+        assert_eq!(
+            resolve_step(reason.as_ref(), &[]).unwrap(),
+            StepAction::Complete
+        );
+        assert_eq!(
+            resolve_step(reason.as_ref(), &[FinishedModel::call()]).unwrap(),
+            StepAction::ExecuteTools
+        );
+    }
+    assert_eq!(
+        resolve_step(Some(&ToolCalls), &[FinishedModel::call()]).unwrap(),
+        StepAction::ExecuteTools
+    );
+    assert!(matches!(
+        resolve_step(Some(&ToolCalls), &[]),
+        Err(Error::InvalidModelResponse(_))
+    ));
+    assert!(matches!(
+        resolve_step(Some(&Other("pause_turn".into())), &[]),
+        Err(Error::InvalidModelResponse(_))
+    ));
+}

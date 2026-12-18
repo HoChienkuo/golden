@@ -322,7 +322,13 @@ impl<S> AnthropicSseStream<S> {
             Some("content_block_delta") => self.push_delta(&value),
             Some("content_block_stop") => self.stop_block(&value),
             Some("message_start") => self.update_usage(value.pointer("/message/usage")),
-            Some("message_delta") => self.update_usage(value.get("usage")),
+            Some("message_delta") => {
+                self.update_usage(value.get("usage"));
+                if let Some(reason) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                    self.pending
+                        .push_back(ChatEvent::Finish(translate::parse_finish_reason(reason)));
+                }
+            }
             Some("message_stop") => {
                 self.done = true;
                 if self.usage.contains_key("input_tokens") {
@@ -640,7 +646,7 @@ data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_d
         let inner = futures_util::stream::iter([Ok(Bytes::from_static(
             b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3000,\"cache_read_input_tokens\":20000,\"cache_creation_input_tokens\":10000,\"output_tokens\":1}}}\n\
               data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":60}}\n\
-              data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":100}}\n\
+              data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":100}}\n\
               data: {\"type\":\"message_stop\"}\n",
         ))]);
         let mut stream = AnthropicSseStream {
@@ -652,6 +658,10 @@ data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_d
             usage: Map::new(),
         };
 
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            ChatEvent::Finish(crate::FinishReason::Length)
+        );
         let ChatEvent::Usage(usage) = stream.next().await.unwrap().unwrap() else {
             panic!("expected usage");
         };

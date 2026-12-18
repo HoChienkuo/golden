@@ -22,7 +22,8 @@ use crate::checkpointer::CheckpointMessage;
 use crate::checkpointer::Checkpointer;
 use crate::error::Error;
 use crate::llm::chat::{
-    ChatEvent, ChatModel, ChatRequest, Content, ContentPart, Message, Role, ToolCall, Usage,
+    ChatEvent, ChatModel, ChatRequest, Content, ContentPart, FinishReason, Message, Role, ToolCall,
+    Usage,
 };
 use crate::store::Store;
 use crate::store::{RecallTool, RememberTool};
@@ -120,6 +121,28 @@ impl Stream for AgentStream<'_> {
 enum StreamUpdate {
     Event(AgentEvent),
     Usage(Option<Usage>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StepAction {
+    Complete,
+    ExecuteTools,
+}
+
+// Compatible endpoints can omit the reason or report "stop" alongside valid calls.
+fn resolve_step(reason: Option<&FinishReason>, calls: &[ToolCall]) -> Result<StepAction, Error> {
+    match reason {
+        Some(FinishReason::Length) => Err(Error::OutputTruncated),
+        Some(FinishReason::ContentFilter) => Err(Error::ContentFiltered),
+        Some(FinishReason::ToolCalls) if calls.is_empty() => Err(Error::InvalidModelResponse(
+            "tool_calls without any calls".into(),
+        )),
+        Some(FinishReason::Other(reason)) if reason == "pause_turn" => Err(
+            Error::InvalidModelResponse("pause_turn requires continuation".into()),
+        ),
+        _ if calls.is_empty() => Ok(StepAction::Complete),
+        _ => Ok(StepAction::ExecuteTools),
+    }
 }
 
 /// A ReAct-style agent.
@@ -262,6 +285,7 @@ impl Agent {
                 let mut completed_parts: Vec<ContentPart> = Vec::new();
                 let mut tool_calls: Vec<ToolCall> = Vec::new();
                 let mut usage = None;
+                let mut finish_reason = None;
 
                 let mut stream = model.chat_stream(&step_request);
                 while let Some(item) = stream.next().await {
@@ -279,6 +303,13 @@ impl Agent {
                         }
                         Ok(ChatEvent::ContentPart(part)) => completed_parts.push(part),
                         Ok(ChatEvent::ToolCall(call)) => tool_calls.push(call),
+                        Ok(ChatEvent::Finish(reason)) => {
+                            if finish_reason.as_ref().is_some_and(|previous| previous != &reason) {
+                                yield Err(Error::InvalidModelResponse("conflicting finish reasons".into()));
+                                return;
+                            }
+                            finish_reason = Some(reason);
+                        }
                         Ok(ChatEvent::Usage(value)) => usage = Some(value),
                         Err(error) => {
                             yield Err(error);
@@ -299,6 +330,14 @@ impl Agent {
                     tool_calls = message.tool_calls.clone();
                     message
                 };
+                let action = match resolve_step(finish_reason.as_ref(), &tool_calls) {
+                    Ok(action) => action,
+                    Err(error) => {
+                        yield Ok(StreamUpdate::Usage(usage));
+                        yield Err(error);
+                        return;
+                    }
+                };
                 record_message(&mut state, &mut pending, message);
 
                 for middleware in &middlewares {
@@ -310,7 +349,7 @@ impl Agent {
 
                 yield Ok(StreamUpdate::Usage(usage));
 
-                if tool_calls.is_empty() {
+                if action == StepAction::Complete {
                     if let Err(error) = self.persist_step(&state, &mut pending).await {
                         yield Err(error);
                         return;
@@ -465,13 +504,17 @@ impl Agent {
             }
 
             let response = model.handle(self.build_request(state)).await?;
+            let action = resolve_step(
+                response.finish_reason.as_ref(),
+                &response.message.tool_calls,
+            )?;
             record_message(state, pending, response.message.clone());
 
             for middleware in &self.middlewares {
                 middleware.after_model(state).await?;
             }
 
-            if response.message.tool_calls.is_empty() {
+            if action == StepAction::Complete {
                 // persist if last
                 self.persist_step(state, pending).await?;
                 break response.usage;

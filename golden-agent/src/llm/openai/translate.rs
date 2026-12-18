@@ -286,7 +286,7 @@ fn from_wire_tool_call(call: WireToolCall) -> ToolCall {
     }
 }
 
-fn parse_finish_reason(reason: String) -> FinishReason {
+pub(super) fn parse_finish_reason(reason: String) -> FinishReason {
     match reason.as_str() {
         "stop" => FinishReason::Stop,
         "length" => FinishReason::Length,

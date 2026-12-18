@@ -216,6 +216,10 @@ impl<S> SseLineStream<S> {
                 .push_back(ChatEvent::Usage(translate::from_wire_usage(usage)));
         }
         for choice in chunk.choices {
+            if let Some(reason) = choice.finish_reason {
+                self.pending
+                    .push_back(ChatEvent::Finish(translate::parse_finish_reason(reason)));
+            }
             if let Some(reasoning) = choice.delta.reasoning_content
                 && !reasoning.is_empty()
             {
@@ -277,42 +281,21 @@ where
             }
 
             if let Some(position) = this.buffer.iter().position(|&byte| byte == b'\n') {
-                let line_bytes = &this.buffer[..position];
-                // A trailing multi-byte character split across chunks leaves an
-                // incomplete sequence at the end of the line; keep the line in the
-                // buffer until the next chunk completes it.
-                if let Err(error) = std::str::from_utf8(line_bytes)
-                    && error.error_len().is_none()
-                {
-                    match futures_util::ready!(this.inner.poll_next_unpin(cx)) {
-                        Some(Ok(bytes)) => {
-                            this.buffer.extend_from_slice(&bytes);
-                            continue;
-                        }
-                        Some(Err(error)) => {
-                            this.done = true;
-                            return Poll::Ready(Some(Err(Error::Request(error))));
-                        }
-                        None => {
-                            this.done = true;
-                            this.flush_tool_calls();
-                            continue;
-                        }
-                    }
-                }
-
-                let line_bytes: Vec<u8> = this.buffer.drain(..=position).collect();
-                let line = String::from_utf8_lossy(&line_bytes);
-                let line = line.trim();
-
-                if line == "data: [DONE]" {
+                let bytes: Vec<_> = this.buffer.drain(..=position).collect();
+                let Ok(line) = std::str::from_utf8(&bytes) else {
                     this.done = true;
-                    this.flush_tool_calls();
-                    continue;
-                }
-
+                    return Poll::Ready(Some(Err(Error::Stream(
+                        "invalid UTF-8 in OpenAI stream".into(),
+                    ))));
+                };
+                let line = line.trim();
                 if let Some(data) = line.strip_prefix("data:") {
                     let data = data.trim();
+                    if data == "[DONE]" {
+                        this.done = true;
+                        this.flush_tool_calls();
+                        continue;
+                    }
                     if !data.is_empty() {
                         match serde_json::from_str::<StreamData>(data) {
                             Ok(chunk) => this.handle_chunk(chunk),
@@ -335,8 +318,9 @@ where
                 }
                 None => {
                     this.done = true;
-                    this.flush_tool_calls();
-                    continue;
+                    return Poll::Ready(Some(Err(Error::Stream(
+                        "OpenAI stream ended before [DONE]".into(),
+                    ))));
                 }
             }
         }
@@ -385,6 +369,7 @@ struct StreamData {
 
 #[derive(Debug, serde::Deserialize)]
 struct StreamDeltaChoice {
+    finish_reason: Option<String>,
     #[serde(default)]
     delta: StreamDeltaContent,
 }
@@ -447,6 +432,35 @@ mod tests {
         text
     }
 
+    #[tokio::test]
+    async fn buffered_calls_require_done_even_after_finish() {
+        let data = b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"id\",\"function\":{\"name\":\"calculate\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n";
+        for done in [false, true] {
+            let mut bytes = data.to_vec();
+            if done {
+                bytes.extend_from_slice(b"data: [DONE]\n\n");
+            }
+            let mut stream = SseLineStream {
+                inner: futures_util::stream::iter([Ok(Bytes::from(bytes))]),
+                buffer: Vec::new(),
+                done: false,
+                pending: VecDeque::new(),
+                tool_calls: BTreeMap::new(),
+            };
+            assert_eq!(
+                stream.next().await.unwrap().unwrap(),
+                ChatEvent::Finish(crate::FinishReason::ToolCalls)
+            );
+            let next = stream.next().await.unwrap();
+            if done {
+                assert!(matches!(next,Ok(ChatEvent::ToolCall(call)) if call.name=="calculate"));
+            } else {
+                assert!(matches!(next, Err(Error::Stream(_))));
+            }
+            assert!(stream.next().await.is_none());
+        }
+    }
+
     #[test]
     fn model_list_preserves_optional_capability_metadata() {
         let response: ModelsResponse = serde_json::from_value(serde_json::json!({
@@ -494,7 +508,7 @@ mod tests {
         // "你好" split mid-character: [0xE4, 0xBD] | [0xA0, 0xE5, 0xA5, 0xBD].
         let text = collect_text(vec![
             b"data: {\"choices\":[{\"delta\":{\"content\":\"\xe4\xbd".as_slice(),
-            b"\xa0\xe5\xa5\xbd\"}}]}\n\n",
+            b"\xa0\xe5\xa5\xbd\"}}]}\n\ndata: [DONE]\n\n",
         ])
         .await;
 

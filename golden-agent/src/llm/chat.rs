@@ -37,6 +37,8 @@ pub enum ChatEvent {
     ToolCall(ToolCall),
     /// Final token usage for this model call, when reported by the provider.
     Usage(Usage),
+    /// The provider's finish reason. Continue consuming the stream for calls, usage and errors.
+    Finish(FinishReason),
 }
 
 /// A stream of incremental events produced by a streaming chat completion.

@@ -27,6 +27,18 @@ pub enum Error {
         message: String,
     },
 
+    /// Generation stopped at a token or context limit.
+    #[error("model output was truncated")]
+    OutputTruncated,
+
+    /// The provider filtered the response.
+    #[error("model output was filtered")]
+    ContentFiltered,
+
+    /// The provider returned inconsistent completion metadata.
+    #[error("invalid model response: {0}")]
+    InvalidModelResponse(String),
+
     /// A streaming response parsing error.
     #[error("invalid sse data: {0}")]
     Stream(String),

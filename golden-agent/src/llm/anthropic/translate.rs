@@ -296,9 +296,9 @@ fn translate_tool_choice(choice: &ToolChoice) -> AnthropicToolChoice {
     }
 }
 
-fn parse_finish_reason(reason: &str) -> FinishReason {
+pub(super) fn parse_finish_reason(reason: &str) -> FinishReason {
     match reason {
-        "end_turn" | "stop_sequence" | "pause_turn" => FinishReason::Stop,
+        "end_turn" | "stop_sequence" => FinishReason::Stop,
         "max_tokens" | "model_context_window_exceeded" => FinishReason::Length,
         "tool_use" => FinishReason::ToolCalls,
         "refusal" => FinishReason::ContentFilter,
