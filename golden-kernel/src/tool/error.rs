@@ -46,10 +46,7 @@ pub enum ToolError {
 
 impl ToolError {
     /// Builds an [`Execution`](Self::Execution) error.
-    pub fn execution(
-        name: impl Into<Cow<'static, str>>,
-        message: impl std::fmt::Display,
-    ) -> Self {
+    pub fn execution(name: impl Into<Cow<'static, str>>, message: impl std::fmt::Display) -> Self {
         Self::Execution {
             name: name.into(),
             message: message.to_string(),
