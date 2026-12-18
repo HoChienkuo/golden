@@ -1,5 +1,5 @@
 error: `#[request_body]` cannot currently use `Option<T>`
- --> tests/ui/fail/request_entity_option_body.rs:7:11
+ --> tests/ui/fail/mapping_option_body.rs:6:11
   |
-7 |     body: Option<String>,
+6 |     body: Option<String>,
   |           ^^^^^^^^^^^^^^

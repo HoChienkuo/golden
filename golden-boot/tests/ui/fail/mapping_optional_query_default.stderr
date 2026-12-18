@@ -1,0 +1,5 @@
+error: `default` cannot be combined with `Option<T>`
+ --> tests/ui/fail/mapping_optional_query_default.rs:6:5
+  |
+6 |     page: Option<u32>,
+  |     ^^^^^^^^^^^^^^^^^

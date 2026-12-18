@@ -1,7 +1,6 @@
 mod application;
 mod crate_path;
 mod mappings;
-mod request_entity;
 #[cfg(feature = "agent")]
 mod tool_attr;
 #[cfg(feature = "agent")]
@@ -61,7 +60,17 @@ pub fn golden_boot_application(arguments: TokenStream, item: TokenStream) -> Tok
         .into()
 }
 
-/// Maps an async handler to an HTTP GET request.
+/// Maps an async handler to an HTTP GET request. All mapping macros support
+/// `path_variable`, `request_param`, `request_header`, `request_query` and
+/// `request_body` on named parameters. Query DTOs and JSON bodies accept
+/// `(validate)`. Override HTTP 400 with `rejection = ApiError` after the path.
+///
+/// ```ignore
+/// #[get_mapping("/articles/{id}")]
+/// async fn article(#[path_variable] id:u64, #[request_param(default = 1)] page:u32) -> String {
+///     format!("{id}/{page}")
+/// }
+/// ```
 #[proc_macro_attribute]
 pub fn get_mapping(arguments: TokenStream, item: TokenStream) -> TokenStream {
     expand_mapping(arguments, item, HttpMethod::Get)
@@ -117,63 +126,6 @@ pub fn connect_mapping(arguments: TokenStream, item: TokenStream) -> TokenStream
 
 fn expand_mapping(arguments: TokenStream, item: TokenStream, method: HttpMethod) -> TokenStream {
     mappings::expand(arguments, item, method)
-        .unwrap_or_else(syn::Error::into_compile_error)
-        .into()
-}
-
-/// Derives a GoldenBoot request extractor for a named-field struct.
-///
-/// The struct must declare its user-defined rejection type with
-/// `#[request_entity(rejection = ErrorType)]`. Add `validate` to run its
-/// [`validator::Validate`](https://docs.rs/validator/latest/validator/trait.Validate.html)
-/// implementation after extraction.
-///
-/// # Field attributes
-///
-/// - `#[path_variable]` extracts a required path value. Use
-///   `#[path_variable(name = "id")]` when the route name differs from the
-///   Rust field name. `Option<T>` is not supported.
-/// - `#[request_param]` extracts a required query value. It supports
-///   `name = "..."`, `default`, and `default = expression`. `Option<T>` makes
-///   the value optional and cannot be combined with `default`.
-/// - `#[request_header(name = header_name)]` extracts a header. The name must
-///   be an HTTP `HeaderName` expression. `Option<T>` makes the header optional.
-/// - `#[request_body]` extracts a JSON body. A request entity can contain at
-///   most one body field.
-///
-/// When `name` is omitted from a path variable or request parameter, the Rust
-/// field name is used.
-///
-/// # Example
-///
-/// ```ignore
-/// use golden_boot::{RequestEntity, header};
-///
-/// #[derive(RequestEntity)]
-/// #[request_entity(rejection = ApiError)]
-/// struct GetArticleRequest {
-///     #[path_variable(name = "id")]
-///     article_id: u64,
-///
-///     #[request_param(default = 1)]
-///     page: u32,
-///
-///     #[request_header(name = header::AUTHORIZATION)]
-///     authorization: Option<String>,
-/// }
-/// ```
-#[proc_macro_derive(
-    RequestEntity,
-    attributes(
-        request_entity,
-        path_variable,
-        request_param,
-        request_header,
-        request_body
-    )
-)]
-pub fn derive_request_entity(item: TokenStream) -> TokenStream {
-    request_entity::expand(item)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

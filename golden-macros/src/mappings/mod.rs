@@ -1,3 +1,6 @@
+mod expand;
+mod model;
+mod parse;
 use crate::crate_path;
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -61,11 +64,13 @@ pub fn expand(
     item: TokenStream,
     method: HttpMethod,
 ) -> syn::Result<TokenStream2> {
-    let path = syn::parse::<LitStr>(arguments)?;
-    let function = syn::parse::<ItemFn>(item)?;
+    let model::Mapping { path, rejection } = syn::parse(arguments)?;
+    let mut function = syn::parse::<ItemFn>(item)?;
 
     validate_path(&path)?;
     validate_handler(&function)?;
+    let golden_boot = crate_path::golden_boot()?;
+    let handler = expand::handler(&mut function, rejection, &golden_boot)?;
     let state_type = handler_state_type(&function)?;
 
     let function_name = &function.sig.ident;
@@ -74,7 +79,6 @@ pub fn expand(
     let routing_function = method.routing_function();
     let method_name = method.name();
 
-    let golden_boot = crate_path::golden_boot()?;
     let handler_name = quote! {
         concat!(module_path!(), "::", stringify!(#function_name))
     };
@@ -92,7 +96,7 @@ pub fn expand(
             Ok(router.route(
                 #path,
                 #golden_boot::__private::axum::routing::#routing_function(
-                    #function_name
+                    #handler
                 )
                 .with_state(state.clone()),
             ))
@@ -104,7 +108,7 @@ pub fn expand(
             Ok(router.route(
                 #path,
                 #golden_boot::__private::axum::routing::#routing_function(
-                    #function_name
+                    #handler
                 ),
             ))
         }

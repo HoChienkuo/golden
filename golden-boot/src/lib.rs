@@ -16,18 +16,19 @@
 
 #[doc(inline)]
 pub use golden_kernel::{
-    ApiResponse, ApplicationError, Page, PaginationError, RequestEntity, RequestEntityError,
-    ResponseEntity, ResponseEntityBuilder, ResponseEntityError, Validate, ValidationErrors,
+    ApiResponse, ApplicationError, Page, PaginationError, RequestError, ResponseEntity,
+    ResponseEntityBuilder, ResponseEntityError, Validate, ValidationErrors,
 };
 
 #[doc(inline)]
 pub use golden_macros::{
-    RequestEntity, connect_mapping, delete_mapping, get_mapping, golden_boot_application,
-    head_mapping, options_mapping, patch_mapping, post_mapping, put_mapping, trace_mapping,
+    connect_mapping, delete_mapping, get_mapping, golden_boot_application, head_mapping,
+    options_mapping, patch_mapping, post_mapping, put_mapping, trace_mapping,
 };
 
 #[doc(hidden)]
 pub mod __private {
+    pub use golden_kernel::request::extract;
     pub use golden_kernel::{RouteDefinition, create_router, run, run_fallible};
 
     pub use golden_kernel::__private::{axum, inventory, serde, validator};

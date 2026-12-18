@@ -11,7 +11,7 @@ It gives you a concise application entry point and keeps the runtime, router, an
 - **Annotation-driven controller registration** — map handlers to HTTP methods with `#[get_mapping]`, `#[post_mapping]`, and friends. Routes are discovered and registered automatically, no manual router assembly.
 - **Concise entry point** — annotate an `async fn main` with `#[golden_boot_application]` to boot the runtime and serve the HTTP server.
 - **`State<T>` application state** — return a `Clone + Send + Sync` value from `main` and access it with Axum's `State<T>` extractor.
-- **Rich request extraction** — derive `RequestEntity` to pull path variables, query parameters, headers, and JSON bodies into a single struct.
+- **Request extraction** — annotate handler parameters for path variables, queries, headers and JSON bodies.
 - **Validation** — combine with `validator`'s `#[derive(Validate)]` for automatic request validation.
 - **Built-in response helpers** — `ApiResponse`, `ResponseEntity`, `ResponseEntityBuilder`, and `Page` for common REST and paginated responses.
 
@@ -121,60 +121,46 @@ async fn main() -> Result<AppState, std::io::Error> {
 }
 ```
 
-## Request entities
-
-Derive `RequestEntity` to extract path variables, query parameters, headers, and a JSON body into one struct:
+## Handler parameters
 
 ```rust
-use golden_boot::{RequestEntity, header};
-
-#[derive(RequestEntity)]
-#[request_entity(rejection = ApiError)]
-struct GetArticleRequest {
-    #[path_variable(name = "id")]
-    article_id: u64,
-
-    #[request_param(default = 1)]
-    page: u32,
-
-    #[request_header(name = header::AUTHORIZATION)]
-    authorization: Option<String>,
-}
+use golden_boot::{get_mapping, header};
 
 #[get_mapping("/articles/{id}")]
-async fn get_article(request: GetArticleRequest) -> String {
-    format!("id={};page={}", request.article_id, request.page)
+async fn get_article(
+    #[path_variable(name = "id")] article_id: u64,
+    #[request_param(default = 1)] page: u32,
+    #[request_header(name = header::AUTHORIZATION)] token: Option<String>,
+) -> String {
+    format!("id={article_id}, page={page}, authenticated={}", token.is_some())
 }
 ```
 
-Field attributes:
-
 | Attribute | Description |
 | --- | --- |
-| `#[path_variable]` | A required path value. Use `#[path_variable(name = "id")]` when the route name differs from the field name. |
+| `#[path_variable]` | A required path value. Use `#[path_variable(name = "id")]` when the route name differs from the parameter name. |
 | `#[request_param]` | A required query value. Supports `name = "..."`, `default`, and `default = expr`. Wrapping in `Option<T>` makes it optional. |
-| `#[request_header(name = ...)]` | A header value, given as a `HeaderName`. `Option<T>` makes it optional. |
-| `#[request_body]` | A JSON request body. At most one body field per entity. |
+| `#[request_header(name = ...)]` | Use a `HeaderName` expression and `Option<T>` for optional headers. |
+| `#[request_body]` | Extract a JSON body, at most one per handler. |
+| `#[request_query]` | Deserialize the whole query string into a struct. |
 
-When `name` is omitted from a path variable or request parameter, the Rust field name is used.
-
-### Rejection type
-
-Every `RequestEntity` must declare a user-defined rejection with `#[request_entity(rejection = ErrorType)]`. The rejection type must implement `IntoResponse`.
-
-### Validation
-
-Add `validate` to run the `validator` implementation after extraction:
+Path and query keys default to Rust parameter names. Extraction errors return HTTP 400 by default.
+Use `#[get_mapping("/articles", rejection = ApiError)]` with an error implementing
+`From<RequestError> + IntoResponse` to customize the response.
+Use `#[request_query(validate)]` or `#[request_body(validate)]` to call `Validate` after deserialization.
 
 ```rust
-use golden_boot::{RequestEntity, Validate};
+use golden_boot::{get_mapping, Validate};
 
-#[derive(RequestEntity, Validate)]
-#[request_entity(rejection = ApiError, validate)]
-struct PageRequest {
-    #[request_param]
+#[derive(serde::Deserialize, Validate)]
+struct PageQuery {
     #[validate(range(min = 1, max = 100))]
     size: u32,
+}
+
+#[get_mapping("/pages")]
+async fn pages(#[request_query(validate)] query: PageQuery) -> String {
+    query.size.to_string()
 }
 ```
 

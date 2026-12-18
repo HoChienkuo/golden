@@ -1,6 +1,5 @@
 use golden_boot::{
-    ApiResponse, IntoResponse, PaginationError, RequestEntityError, Response, ResponseEntity,
-    StatusCode,
+    ApiResponse, IntoResponse, PaginationError, RequestError, Response, ResponseEntity, StatusCode,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -15,7 +14,7 @@ pub enum StartupError {
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
     #[error(transparent)]
-    Request(#[from] RequestEntityError),
+    Request(#[from] RequestError),
 
     #[error(transparent)]
     Pagination(#[from] PaginationError),

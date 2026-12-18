@@ -10,8 +10,8 @@ Golden 让你用带注解的 `async fn` 声明 HTTP 处理器与 LLM 工具；�
 
 | Crate | 说明 |
 | --- | --- |
-| [`golden-boot`](./golden-boot) | 面向用户的 Web 框架：映射注解、`#[golden_boot_application]` 入口、`RequestEntity` 以及响应助手。 |
-| [`golden-kernel`](./golden-kernel) | Web 核心运行时：路由、应用状态、请求实体与响应助手。 |
+| [`golden-boot`](./golden-boot) | 面向用户的 Web 框架：映射注解、`#[golden_boot_application]` 入口、参数注解 以及响应助手。 |
+| [`golden-kernel`](./golden-kernel) | Web 核心运行时：路由、应用状态、请求参数提取与响应助手。 |
 | [`golden-macros`](./golden-macros) | GoldenBoot 与 GoldenAgent 背后的过程宏。 |
 | [`golden-agent`](./golden-agent) | Agent 框架：`#[tool]` 声明、ReAct Agent 循环，以及聊天模型（OpenAI、DeepSeek、Anthropic）。 |
 
@@ -36,7 +36,7 @@ async fn main() {
 }
 ```
 
-服务默认监听 `http://0.0.0.0:8080`。关于路由、请求实体、应用状态与响应助手，请参阅 [golden-boot README](./golden-boot/README.md)。
+服务默认监听 `http://0.0.0.0:8080`。关于路由、请求参数提取、应用状态与响应助手，请参阅 [golden-boot README](./golden-boot/README.md)。
 
 ### Agent
 

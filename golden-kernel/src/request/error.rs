@@ -1,7 +1,7 @@
-/// An error produced while extracting a request entity.
+/// An error produced while extracting handler parameters.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum RequestEntityError {
+pub enum RequestError {
     #[error("failed to extract path variables: {message}")]
     PathExtraction { message: String },
 
@@ -39,4 +39,10 @@ pub enum RequestEntityError {
 
     #[error("request validation failed: {message}")]
     Validation { message: String },
+}
+
+impl axum::response::IntoResponse for RequestError {
+    fn into_response(self) -> axum::response::Response {
+        (axum::http::StatusCode::BAD_REQUEST, "Invalid request").into_response()
+    }
 }

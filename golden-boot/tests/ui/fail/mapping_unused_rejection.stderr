@@ -1,0 +1,5 @@
+error: rejection requires annotated parameters
+ --> tests/ui/fail/mapping_unused_rejection.rs:3:36
+  |
+3 | #[get_mapping("/test", rejection = Error)]
+  |                                    ^^^^^

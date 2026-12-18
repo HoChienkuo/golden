@@ -14,7 +14,12 @@ pub enum FieldSource {
         name: Expr,
     },
 
-    RequestBody,
+    RequestBody {
+        validate: bool,
+    },
+    RequestQuery {
+        validate: bool,
+    },
 }
 
 pub enum DefaultValue {
@@ -30,7 +35,7 @@ pub struct RequestField {
     pub source: FieldSource,
 }
 
-pub struct RequestOptions {
-    pub rejection: Type,
-    pub validate: bool,
+pub struct Mapping {
+    pub path: LitStr,
+    pub rejection: Option<Type>,
 }

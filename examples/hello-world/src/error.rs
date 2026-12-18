@@ -1,9 +1,9 @@
-use golden_boot::{ApiResponse, IntoResponse, RequestEntityError, Response, ResponseEntity};
+use golden_boot::{ApiResponse, IntoResponse, RequestError, Response, ResponseEntity};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ApiError {
     #[error(transparent)]
-    Request(#[from] RequestEntityError),
+    Request(#[from] RequestError),
 }
 
 impl IntoResponse for ApiError {

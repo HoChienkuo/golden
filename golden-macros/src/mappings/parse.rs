@@ -1,9 +1,6 @@
-use syn::{
-    Attribute, Data, DeriveInput, Error, Expr, Field, Fields, GenericArgument, LitStr,
-    PathArguments, Type,
-};
+use syn::{Attribute, Error, Expr, GenericArgument, LitStr, PatType, PathArguments, Type};
 
-use super::model::{DefaultValue, FieldSource, RequestField, RequestOptions};
+use super::model::{DefaultValue, FieldSource, Mapping, RequestField};
 
 pub fn option_inner_type(ty: &Type) -> Option<Type> {
     let Type::Path(type_path) = ty else {
@@ -27,62 +24,38 @@ pub fn option_inner_type(ty: &Type) -> Option<Type> {
     Some(inner.clone())
 }
 
-pub fn parse_options(input: &DeriveInput) -> syn::Result<RequestOptions> {
-    let mut rejection = None;
-    let mut validate = false;
-
-    for attribute in &input.attrs {
-        if !attribute.path().is_ident("request_entity") {
-            continue;
+impl syn::parse::Parse for Mapping {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        let path = input.parse()?;
+        let mut rejection = None;
+        while !input.is_empty() {
+            input.parse::<syn::Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            let key = input.parse::<syn::Ident>()?;
+            if key != "rejection" || rejection.is_some() {
+                return Err(Error::new_spanned(
+                    key,
+                    "expected a single `rejection = ErrorType`",
+                ));
+            }
+            input.parse::<syn::Token![=]>()?;
+            rejection = Some(input.parse()?);
         }
-
-        attribute.parse_nested_meta(|meta| {
-            if meta.path.is_ident("rejection") {
-                rejection = Some(meta.value()?.parse::<Type>()?);
-
-                return Ok(());
-            }
-
-            if meta.path.is_ident("validate") {
-                validate = true;
-                return Ok(());
-            }
-
-            Err(meta.error("unsupported request_entity option"))
-        })?;
+        Ok(Self { path, rejection })
     }
-
-    let rejection = rejection.ok_or_else(|| {
-        Error::new_spanned(
-            &input.ident,
-            "missing `#[request_entity(rejection = ErrorType)]`",
-        )
-    })?;
-
-    Ok(RequestOptions {
-        rejection,
-        validate,
-    })
 }
 
-pub fn named_fields(
-    input: &DeriveInput,
-) -> syn::Result<&syn::punctuated::Punctuated<Field, syn::token::Comma>> {
-    let Data::Struct(data) = &input.data else {
-        return Err(Error::new_spanned(
-            input,
-            "RequestEntity can only be derived for structs",
-        ));
-    };
-
-    let Fields::Named(fields) = &data.fields else {
-        return Err(Error::new_spanned(
-            input,
-            "RequestEntity requires named fields",
-        ));
-    };
-
-    Ok(&fields.named)
+fn validation(attr: &Attribute) -> syn::Result<bool> {
+    if matches!(attr.meta, syn::Meta::Path(_)) {
+        return Ok(false);
+    }
+    let key = attr.parse_args::<syn::Ident>()?;
+    if key != "validate" {
+        return Err(Error::new_spanned(key, "expected `validate`"));
+    }
+    Ok(true)
 }
 
 fn parse_name(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<LitStr> {
@@ -148,7 +121,7 @@ fn parse_request_param(
             return Err(meta.error("duplicate `default` option"));
         }
 
-        if meta.input.is_empty() {
+        if !meta.input.peek(syn::Token![=]) {
             default = Some(DefaultValue::DefaultTrait);
 
             return Ok(());
@@ -172,6 +145,9 @@ fn parse_request_header(attribute: &Attribute) -> syn::Result<Expr> {
             return Err(meta.error("unsupported request_header option"));
         }
 
+        if name.is_some() {
+            return Err(meta.error("duplicate header name"));
+        }
         name = Some(meta.value()?.parse::<Expr>()?);
 
         Ok(())
@@ -185,29 +161,29 @@ fn parse_request_header(attribute: &Attribute) -> syn::Result<Expr> {
     })
 }
 
-pub fn parse_field(field: &Field) -> syn::Result<RequestField> {
-    let ident = field
-        .ident
-        .clone()
-        .ok_or_else(|| Error::new_spanned(field, "RequestEntity requires named fields"))?;
-
+pub fn parse_field(field: &mut PatType) -> syn::Result<Option<RequestField>> {
     let mut source = None;
-
-    for attribute in &field.attrs {
+    for attribute in std::mem::take(&mut field.attrs) {
         let current = if attribute.path().is_ident("path_variable") {
             Some(FieldSource::PathVariable {
-                name: parse_path_variable(attribute)?,
+                name: parse_path_variable(&attribute)?,
             })
         } else if attribute.path().is_ident("request_param") {
-            let (name, default) = parse_request_param(attribute)?;
+            let (name, default) = parse_request_param(&attribute)?;
 
             Some(FieldSource::RequestParam { name, default })
         } else if attribute.path().is_ident("request_header") {
             Some(FieldSource::RequestHeader {
-                name: parse_request_header(attribute)?,
+                name: parse_request_header(&attribute)?,
             })
         } else if attribute.path().is_ident("request_body") {
-            Some(FieldSource::RequestBody)
+            Some(FieldSource::RequestBody {
+                validate: validation(&attribute)?,
+            })
+        } else if attribute.path().is_ident("request_query") {
+            Some(FieldSource::RequestQuery {
+                validate: validation(&attribute)?,
+            })
         } else {
             None
         };
@@ -216,26 +192,31 @@ pub fn parse_field(field: &Field) -> syn::Result<RequestField> {
             if source.is_some() {
                 return Err(Error::new_spanned(
                     attribute,
-                    "a field can have only one request source",
+                    "a parameter can have only one request source",
                 ));
             }
 
             source = Some(current);
+        } else {
+            field.attrs.push(attribute);
         }
     }
 
-    let source = source.ok_or_else(|| {
-        Error::new_spanned(
-            field,
-            "every RequestEntity field must declare its request source",
-        )
-    })?;
-
+    let Some(source) = source else {
+        return Ok(None);
+    };
+    let syn::Pat::Ident(binding) = field.pat.as_ref() else {
+        return Err(Error::new_spanned(
+            &field.pat,
+            "annotated parameters require an identifier",
+        ));
+    };
+    let ident = binding.ident.clone();
     let optional_inner = option_inner_type(&field.ty);
 
     let optional = optional_inner.is_some();
 
-    let inner_ty = optional_inner.unwrap_or_else(|| field.ty.clone());
+    let inner_ty = optional_inner.unwrap_or_else(|| (*field.ty).clone());
 
     if matches!(source, FieldSource::PathVariable { .. }) && optional {
         return Err(Error::new_spanned(
@@ -244,7 +225,7 @@ pub fn parse_field(field: &Field) -> syn::Result<RequestField> {
         ));
     }
 
-    if matches!(source, FieldSource::RequestBody) && optional {
+    if matches!(source, FieldSource::RequestBody { .. }) && optional {
         return Err(Error::new_spanned(
             &field.ty,
             "`#[request_body]` cannot currently use `Option<T>`",
@@ -262,11 +243,11 @@ pub fn parse_field(field: &Field) -> syn::Result<RequestField> {
         ));
     }
 
-    Ok(RequestField {
+    Ok(Some(RequestField {
         ident,
-        ty: field.ty.clone(),
+        ty: (*field.ty).clone(),
         inner_ty,
         optional,
         source,
-    })
+    }))
 }

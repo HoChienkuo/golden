@@ -11,7 +11,7 @@ GoldenBoot 是一个构建于 [Axum](https://github.com/tokio-rs/axum) 之上的
 - **注解驱动的控制器注册** — 使用 `#[get_mapping]`、`#[post_mapping]` 等注解将处理器映射到 HTTP 方法。路由会被自动发现并注册，无需手工组装 Router。
 - **简洁的入口** — 用 `#[golden_boot_application]` 标注 `async fn main`，即可启动运行时并对外提供 HTTP 服务。
 - **`State<T>` 应用状态** — 从 `main` 返回一个 `Clone + Send + Sync` 的值，然后通过 Axum 的 `State<T>` 提取器访问它。
-- **丰富的请求提取** — 通过派生 `RequestEntity`，把路径变量、查询参数、请求头和 JSON 请求体聚合到一个结构体中。
+- **请求参数提取** — 在处理函数的参数上标注路径变量、查询参数、请求头和 JSON 请求体。
 - **校验** — 结合 `validator` 的 `#[derive(Validate)]` 实现请求自动校验。
 - **内置响应助手** — `ApiResponse`、`ResponseEntity`、`ResponseEntityBuilder` 和 `Page`，覆盖常见的 REST 与分页响应场景。
 
@@ -121,60 +121,45 @@ async fn main() -> Result<AppState, std::io::Error> {
 }
 ```
 
-## 请求实体
-
-派生 `RequestEntity`，把路径变量、查询参数、请求头和 JSON 请求体聚合到一个结构体：
+## 请求参数
 
 ```rust
-use golden_boot::{RequestEntity, header};
-
-#[derive(RequestEntity)]
-#[request_entity(rejection = ApiError)]
-struct GetArticleRequest {
-    #[path_variable(name = "id")]
-    article_id: u64,
-
-    #[request_param(default = 1)]
-    page: u32,
-
-    #[request_header(name = header::AUTHORIZATION)]
-    authorization: Option<String>,
-}
+use golden_boot::{get_mapping, header};
 
 #[get_mapping("/articles/{id}")]
-async fn get_article(request: GetArticleRequest) -> String {
-    format!("id={};page={}", request.article_id, request.page)
+async fn get_article(
+    #[path_variable(name = "id")] article_id: u64,
+    #[request_param(default = 1)] page: u32,
+    #[request_header(name = header::AUTHORIZATION)] token: Option<String>,
+) -> String {
+    format!("id={article_id}, page={page}, authenticated={}", token.is_some())
 }
 ```
 
-字段属性：
-
 | 属性 | 说明 |
 | --- | --- |
-| `#[path_variable]` | 必需的路径值。当路由名与字段名不同时，使用 `#[path_variable(name = "id")]`。 |
+| `#[path_variable]` | 必需的路径值。当路由名与参数名不同时，使用 `#[path_variable(name = "id")]`。 |
 | `#[request_param]` | 必需的查询参数。支持 `name = "..."`、`default` 以及 `default = expr`。用 `Option<T>` 包裹可使其变为可选。 |
-| `#[request_header(name = ...)]` | 请求头，以 `HeaderName` 表示。`Option<T>` 可使其变为可选。 |
-| `#[request_body]` | JSON 请求体。每个实体最多只能有一个请求体字段。 |
+| `#[request_header(name = ...)]` | 请求头名称使用 `HeaderName`，可选值使用 `Option<T>`。 |
+| `#[request_body]` | 提取 JSON 请求体，每个处理函数最多一个。 |
+| `#[request_query]` | 将整个查询字符串反序列化为结构体。 |
 
-当路径变量或请求参数省略 `name` 时，将使用 Rust 字段名。
-
-### 拒绝类型（rejection）
-
-每个 `RequestEntity` 都必须通过 `#[request_entity(rejection = ErrorType)]` 声明一个用户自定义的拒绝类型，该类型必须实现 `IntoResponse`。
-
-### 校验
-
-添加 `validate`，在提取完成后执行 `validator` 的实现：
+路径和查询参数默认使用 Rust 参数名。提取失败时默认返回 HTTP 400。如需自定义错误响应，可使用
+`#[get_mapping("/articles", rejection = ApiError)]`，其中 `ApiError` 需实现 `From<RequestError> + IntoResponse`。
+`#[request_query(validate)]` 和 `#[request_body(validate)]` 会在反序列化后调用 `Validate`。
 
 ```rust
-use golden_boot::{RequestEntity, Validate};
+use golden_boot::{get_mapping, Validate};
 
-#[derive(RequestEntity, Validate)]
-#[request_entity(rejection = ApiError, validate)]
-struct PageRequest {
-    #[request_param]
+#[derive(serde::Deserialize, Validate)]
+struct PageQuery {
     #[validate(range(min = 1, max = 100))]
     size: u32,
+}
+
+#[get_mapping("/pages")]
+async fn pages(#[request_query(validate)] query: PageQuery) -> String {
+    query.size.to_string()
 }
 ```
 

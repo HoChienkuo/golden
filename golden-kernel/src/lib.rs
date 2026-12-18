@@ -39,7 +39,7 @@ pub mod web {
     };
 }
 
-pub use request::{RequestEntity, RequestEntityError};
+pub use request::RequestError;
 
 pub mod header {
     pub use axum::http::header::*;

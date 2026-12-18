@@ -11,8 +11,8 @@ register them statically, and the runtime takes care of the wiring.
 
 | Crate | Description |
 | --- | --- |
-| [`golden-boot`](./golden-boot) | The user-facing web framework: mapping annotations, `#[golden_boot_application]` entry point, `RequestEntity`, and response helpers. |
-| [`golden-kernel`](./golden-kernel) | Core web runtime: routing, application state, request entities, and response helpers. |
+| [`golden-boot`](./golden-boot) | The user-facing web framework: mapping annotations, `#[golden_boot_application]` entry point, handler parameter annotations, and response helpers. |
+| [`golden-kernel`](./golden-kernel) | Core web runtime: routing, application state, request extraction, and response helpers. |
 | [`golden-macros`](./golden-macros) | Procedural macros backing GoldenBoot and GoldenAgent. |
 | [`golden-agent`](./golden-agent) | Agent framework: `#[tool]` declaration, a ReAct agent loop, and chat models (OpenAI, DeepSeek, Anthropic). |
 
@@ -38,7 +38,7 @@ async fn main() {
 ```
 
 The server listens on `http://0.0.0.0:8080` by default. See the
-[golden-boot README](./golden-boot/README.md) for routing, request entities, application state, and
+[golden-boot README](./golden-boot/README.md) for routing, request extraction, application state, and
 response helpers.
 
 ### Agent

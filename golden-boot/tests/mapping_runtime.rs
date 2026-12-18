@@ -1,11 +1,10 @@
 use golden_boot::__private::axum::{
-    Router,
     body::{Body, to_bytes},
     http::Request,
-    routing::{get, post},
 };
 use golden_boot::{
-    IntoResponse, RequestEntity, RequestEntityError, Response, StatusCode, Validate, header,
+    __private::create_router, IntoResponse, RequestError, Response, StatusCode, Validate,
+    get_mapping, header, post_mapping,
 };
 use serde::Deserialize;
 use tower::ServiceExt;
@@ -13,7 +12,7 @@ use tower::ServiceExt;
 #[derive(Debug, thiserror::Error)]
 enum TestError {
     #[error(transparent)]
-    Request(#[from] RequestEntityError),
+    Request(#[from] RequestError),
 }
 
 impl IntoResponse for TestError {
@@ -22,29 +21,19 @@ impl IntoResponse for TestError {
     }
 }
 
-#[derive(Debug, RequestEntity)]
-#[request_entity(rejection = TestError)]
-struct ArticleParts {
-    #[path_variable(name = "id")]
-    article_id: u64,
-
-    #[request_param(default = 1)]
-    page: u32,
-
-    #[request_param(name = "q")]
-    search: Option<String>,
-
-    #[request_header(name = header::AUTHORIZATION)]
-    authorization: Option<String>,
-}
-
-async fn read_article(request: ArticleParts) -> String {
+#[get_mapping("/articles/{id}", rejection = TestError)]
+async fn read_article(
+    #[path_variable(name = "id")] article_id: u64,
+    #[request_param(default = 1)] page: u32,
+    #[request_param(name = "q")] search: Option<String>,
+    #[request_header(name = header::AUTHORIZATION)] authorization: Option<String>,
+) -> String {
     format!(
         "id={};page={};search={};authorization={}",
-        request.article_id,
-        request.page,
-        request.search.as_deref().unwrap_or("none"),
-        request.authorization.as_deref().unwrap_or("none"),
+        article_id,
+        page,
+        search.as_deref().unwrap_or("none"),
+        authorization.as_deref().unwrap_or("none"),
     )
 }
 
@@ -53,29 +42,19 @@ struct ArticleBody {
     name: String,
 }
 
-#[derive(Debug, RequestEntity)]
-#[request_entity(rejection = TestError)]
-struct CreateArticle<T> {
-    #[path_variable]
-    id: u64,
-
-    #[request_body]
-    body: T,
+#[post_mapping("/articles/{id}", rejection = TestError)]
+async fn create_article(#[path_variable] id: u64, #[request_body] body: ArticleBody) -> String {
+    format!("id={};name={}", id, body.name)
 }
 
-async fn create_article(request: CreateArticle<ArticleBody>) -> String {
-    format!("id={};name={}", request.id, request.body.name)
-}
-
-#[derive(Debug, RequestEntity, Validate)]
-#[request_entity(rejection = TestError, validate)]
+#[derive(Debug, Deserialize, Validate)]
 struct PageRequest {
-    #[request_param]
     #[validate(range(min = 1, max = 100))]
     size: u32,
 }
 
-async fn validate_page(request: PageRequest) -> String {
+#[get_mapping("/pages", rejection = TestError)]
+async fn validate_page(#[request_query(validate)] request: PageRequest) -> String {
     request.size.to_string()
 }
 
@@ -89,7 +68,7 @@ async fn response_text(response: Response) -> String {
 
 #[tokio::test]
 async fn extracts_path_query_default_optional_query_and_header() {
-    let app = Router::new().route("/articles/{id}", get(read_article));
+    let app = create_router(&()).unwrap();
 
     let response = app
         .oneshot(
@@ -109,29 +88,21 @@ async fn extracts_path_query_default_optional_query_and_header() {
     );
 }
 
-#[derive(Debug, RequestEntity)]
-#[request_entity(rejection = TestError)]
-struct RequiredParts {
-    #[path_variable]
-    id: u64,
-
-    #[request_param(name = "page-size")]
-    page_size: u32,
-
-    #[request_header(name = header::HeaderName::from_static("x-request-id"))]
-    request_id: u64,
-}
-
-async fn required_parts(request: RequiredParts) -> String {
+#[get_mapping("/required/{id}", rejection = TestError)]
+async fn required_parts(
+    #[path_variable] id: u64,
+    #[request_param(name = "page-size")] page_size: u32,
+    #[request_header(name = header::HeaderName::from_static("x-request-id"))] request_id: u64,
+) -> String {
     format!(
         "id={};page-size={};request-id={}",
-        request.id, request.page_size, request.request_id,
+        id, page_size, request_id,
     )
 }
 
 #[tokio::test]
 async fn reports_missing_renamed_query_parameter() {
-    let app = Router::new().route("/required/{id}", get(required_parts));
+    let app = create_router(&()).unwrap();
 
     let response = app
         .oneshot(
@@ -153,7 +124,7 @@ async fn reports_missing_renamed_query_parameter() {
 
 #[tokio::test]
 async fn reports_invalid_path_name_and_value() {
-    let app = Router::new().route("/required/{id}", get(required_parts));
+    let app = create_router(&()).unwrap();
 
     let response = app
         .oneshot(
@@ -174,7 +145,7 @@ async fn reports_invalid_path_name_and_value() {
 
 #[tokio::test]
 async fn reports_invalid_query_name_and_value() {
-    let app = Router::new().route("/required/{id}", get(required_parts));
+    let app = create_router(&()).unwrap();
 
     let response = app
         .oneshot(
@@ -195,7 +166,7 @@ async fn reports_invalid_query_name_and_value() {
 
 #[tokio::test]
 async fn reports_the_actual_missing_header_name() {
-    let app = Router::new().route("/required/{id}", get(required_parts));
+    let app = create_router(&()).unwrap();
 
     let response = app
         .oneshot(
@@ -216,7 +187,7 @@ async fn reports_the_actual_missing_header_name() {
 
 #[tokio::test]
 async fn reports_invalid_header_without_echoing_its_value() {
-    let app = Router::new().route("/required/{id}", get(required_parts));
+    let app = create_router(&()).unwrap();
 
     let response = app
         .oneshot(
@@ -236,8 +207,8 @@ async fn reports_invalid_header_without_echoing_its_value() {
 }
 
 #[tokio::test]
-async fn extracts_generic_json_body_together_with_path() {
-    let app = Router::new().route("/articles/{id}", post(create_article));
+async fn extracts_json_body_together_with_path() {
+    let app = create_router(&()).unwrap();
 
     let response = app
         .oneshot(
@@ -257,7 +228,7 @@ async fn extracts_generic_json_body_together_with_path() {
 
 #[tokio::test]
 async fn converts_invalid_json_to_the_user_rejection() {
-    let app = Router::new().route("/articles/{id}", post(create_article));
+    let app = create_router(&()).unwrap();
 
     let response = app
         .oneshot(
@@ -281,7 +252,7 @@ async fn converts_invalid_json_to_the_user_rejection() {
 
 #[tokio::test]
 async fn converts_validation_failure_to_the_user_rejection() {
-    let app = Router::new().route("/pages", get(validate_page));
+    let app = create_router(&()).unwrap();
 
     let response = app
         .oneshot(
@@ -299,4 +270,59 @@ async fn converts_validation_failure_to_the_user_rejection() {
             .await
             .contains("request validation failed")
     );
+}
+
+#[post_mapping("/validated/{id}")]
+async fn validated(
+    #[request_body(validate)] body: PageRequest,
+    method: golden_boot::Method,
+    #[path_variable] id: u64,
+    #[request_param(default)] offset: u32,
+) -> String {
+    format!("{method}/{id}/{}/{offset}", body.size)
+}
+
+#[tokio::test]
+async fn validates_json_and_preserves_argument_order() {
+    let app = create_router(&()).unwrap();
+    for (size, status, expected) in [
+        (0, StatusCode::BAD_REQUEST, "Invalid request"),
+        (5, StatusCode::OK, "POST/3/5/0"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/validated/3")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(r#"{{"size":{size}}}"#)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response_text(response).await, expected);
+    }
+    assert_eq!(
+        validated(PageRequest { size: 2 }, golden_boot::Method::POST, 1, 4).await,
+        "POST/1/2/4"
+    );
+}
+
+#[post_mapping("/native")]
+async fn native(#[request_param] prefix: String, body: String) -> String {
+    format!("{prefix}{body}")
+}
+
+#[tokio::test]
+async fn query_parameters_allow_a_native_body_extractor() {
+    let response = create_router(&())
+        .unwrap()
+        .oneshot(
+            Request::post("/native?prefix=hello")
+                .body(Body::from(" world"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response_text(response).await, "hello world");
 }

@@ -1,0 +1,5 @@
+error: `#[path_variable]` cannot use `Option<T>`
+ --> tests/ui/fail/mapping_option_path.rs:6:9
+  |
+6 |     id: Option<u64>,
+  |         ^^^^^^^^^^^

@@ -1,0 +1,5 @@
+error: parameter name cannot be empty
+ --> tests/ui/fail/mapping_empty_query_name.rs:5:28
+  |
+5 |     #[request_param(name = "")]
+  |                            ^^

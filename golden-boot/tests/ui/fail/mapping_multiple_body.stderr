@@ -1,0 +1,5 @@
+error: a handler can contain at most one request body
+ --> tests/ui/fail/mapping_multiple_body.rs:9:5
+  |
+9 |     second: String,
+  |     ^^^^^^

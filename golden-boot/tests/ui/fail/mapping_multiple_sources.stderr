@@ -1,0 +1,5 @@
+error: a parameter can have only one request source
+ --> tests/ui/fail/mapping_multiple_sources.rs:6:5
+  |
+6 |     #[request_param]
+  |     ^^^^^^^^^^^^^^^^
