@@ -46,7 +46,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - **Models** — Connect to OpenAI, DeepSeek, Anthropic, llama.cpp and Ollama, and list available models.
 - **Chat** — Use streaming or non-streaming responses, prompt templates, structured output, reasoning and fast mode. Support varies by model.
-- **Tools** — Register functions with `#[tool]` and run tools automatically or in parallel. Built-in tools cover file search, file editing and terminal commands.
+- **Tools** — Register functions with `#[tool]` and run tools automatically or in parallel. Optional built-in tools (filesystem, terminal, HTTP fetch, document readers) live in the `golden-tools` crate.
 - **History and memory** — Save conversations with `Checkpointer` and long-term memory with `Store`. Both support in-memory storage, SQLite, MySQL and PostgreSQL.
 - **Middleware** — Retry requests with `Retry` and adapt system prompts with `DynamicPrompt`.
 - **Usage** — Track token counts and context usage per request.

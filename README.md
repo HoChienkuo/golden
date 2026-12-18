@@ -14,7 +14,8 @@ register them statically, and the runtime takes care of the wiring.
 | [`golden-boot`](./golden-boot) | The user-facing web framework: mapping annotations, `#[golden_boot_application]` entry point, handler parameter annotations, and response helpers. |
 | [`golden-kernel`](./golden-kernel) | Core web runtime: routing, application state, request extraction, and response helpers. |
 | [`golden-macros`](./golden-macros) | Procedural macros backing GoldenBoot and GoldenAgent. |
-| [`golden-agent`](./golden-agent) | Agent framework: `#[tool]` declaration, a ReAct agent loop, and chat models (OpenAI, DeepSeek, Anthropic). |
+| [`golden-agent`](./golden-agent) | Agent framework: `#[tool]` declaration, a ReAct agent loop, and chat models (OpenAI, DeepSeek, Anthropic, llama.cpp, Ollama). |
+| [`golden-tools`](./golden-tools) | Optional built-in tools for agents: workspace-scoped filesystem and terminal, HTTP fetch, and document readers (PDF, Office, CSV). |
 
 ## Getting started
 
@@ -43,7 +44,7 @@ response helpers.
 
 ### Agent
 
-Add `golden-agent` and annotate tools with `#[tool]`:
+Add `golden-agent` and annotate tools with `#[tool]`. Add `golden-tools` for built-in filesystem, terminal, HTTP fetch, and document tools:
 
 ```toml
 [dependencies]
@@ -60,7 +61,7 @@ async fn get_weather(city: String) -> String {
 }
 ```
 
-See the [golden-agent README](./golden-agent/README.md) for calling chat models and the roadmap.
+See the [golden-agent README](./golden-agent/README.md) for the full quick start and features.
 
 ## Examples
 

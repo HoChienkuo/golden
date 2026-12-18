@@ -13,7 +13,8 @@ Golden 让你用带注解的 `async fn` 声明 HTTP 处理器与 LLM 工具；�
 | [`golden-boot`](./golden-boot) | 面向用户的 Web 框架：映射注解、`#[golden_boot_application]` 入口、参数注解 以及响应助手。 |
 | [`golden-kernel`](./golden-kernel) | Web 核心运行时：路由、应用状态、请求参数提取与响应助手。 |
 | [`golden-macros`](./golden-macros) | GoldenBoot 与 GoldenAgent 背后的过程宏。 |
-| [`golden-agent`](./golden-agent) | Agent 框架：`#[tool]` 声明、ReAct Agent 循环，以及聊天模型（OpenAI、DeepSeek、Anthropic）。 |
+| [`golden-agent`](./golden-agent) | Agent 框架：`#[tool]` 声明、ReAct Agent 循环，以及聊天模型（OpenAI、DeepSeek、Anthropic、llama.cpp、Ollama）。 |
+| [`golden-tools`](./golden-tools) | 面向 Agent 的可选内置工具：限定在 workspace 内的文件系统与终端、HTTP 抓取，以及文档读取（PDF、Office、CSV）。 |
 
 ## 快速开始
 
@@ -40,7 +41,7 @@ async fn main() {
 
 ### Agent
 
-添加 `golden-agent`，用 `#[tool]` 标注工具：
+添加 `golden-agent`，用 `#[tool]` 标注工具；如需限定在 workspace 内的文件系统、终端、HTTP 抓取及文档读取等内置工具，再添加 `golden-tools`：
 
 ```toml
 [dependencies]
@@ -57,7 +58,7 @@ async fn get_weather(city: String) -> String {
 }
 ```
 
-关于调用聊天模型与路线图，请参阅 [golden-agent README](./golden-agent/README.md)。
+完整快速开始与功能介绍请参阅 [golden-agent README](./golden-agent/README.md)。
 
 ## 示例
 
