@@ -9,11 +9,18 @@ repository.workspace = true
 
 [features]
 default = ["fs", "terminal", "fetch"]
+document = ["pdf", "office", "csv"]
+pdf = ["fs", "dep:lopdf"]
+office = ["fs", "dep:office_oxide"]
+csv = ["fs", "dep:csv"]
 fs = ["dep:globset", "dep:ignore", "dep:regex", "dep:tempfile"]
 terminal = ["dep:windows-sys", "tokio/io-util"]
 fetch = ["dep:reqwest"]
 
 [dependencies]
+lopdf = { workspace = true, optional = true }
+office_oxide = { workspace = true, optional = true }
+csv = { workspace = true, optional = true }
 golden-macros = { version = "0.1.13", path = "../golden-macros", default-features = false, features = ["agent"] }
 golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-features = false, features = ["tool"] }
 serde.workspace = true

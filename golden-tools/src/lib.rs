@@ -6,6 +6,12 @@
 //! - `fs`: sandboxed filesystem tools (glob-anchored to a workspace root)
 //! - `terminal`: a shell command tool bound to the workspace root
 //! - `fetch`: an HTTP GET tool with HTML-to-markdown conversion
+//! - `document`: all document readers, also selectable via `pdf`, `office`, or `csv`
+
+#[cfg(any(feature = "pdf", feature = "office", feature = "csv"))]
+mod document;
+#[cfg(any(feature = "pdf", feature = "office", feature = "csv"))]
+pub use document::*;
 
 #[cfg(any(feature = "fs", feature = "terminal"))]
 mod workspace;
