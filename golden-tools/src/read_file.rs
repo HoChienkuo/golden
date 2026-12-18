@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::workspace::{Workspace, error, resolve};
-use crate::{Error, Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "read_file";
 const MAX_LINES: usize = 200;
@@ -20,7 +20,7 @@ pub struct ReadFileTool {
 
 impl ReadFileTool {
     /// Creates the tool with an existing directory as its workspace root.
-    pub fn new(root: impl AsRef<Path>) -> Result<Self, Error> {
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
         Ok(Self {
             workspace: Workspace::new(root.as_ref(), NAME)?,
         })

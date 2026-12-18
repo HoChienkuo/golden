@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::workspace::{Workspace, error, relative_path, resolve, walk};
-use crate::{Error, Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "grep";
 const MAX_RESULTS: usize = 100;
@@ -22,7 +22,7 @@ pub struct GrepTool {
 
 impl GrepTool {
     /// Creates the tool with an existing directory as its workspace root.
-    pub fn new(root: impl AsRef<Path>) -> Result<Self, Error> {
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
         Ok(Self {
             workspace: Workspace::new(root.as_ref(), NAME)?,
         })

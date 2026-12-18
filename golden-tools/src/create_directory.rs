@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::mutation::path_for_mutation;
 use super::workspace::{Workspace, error};
-use crate::{Error, Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "create_directory";
 
@@ -18,7 +18,7 @@ pub struct CreateDirectoryTool {
 
 impl CreateDirectoryTool {
     /// Creates the tool with an existing directory as its workspace root.
-    pub fn new(root: impl AsRef<Path>) -> Result<Self, Error> {
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
         Ok(Self {
             workspace: Workspace::new(root.as_ref(), NAME)?,
         })

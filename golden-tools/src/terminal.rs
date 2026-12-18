@@ -11,7 +11,7 @@ pub use shell::Shell;
 use tokio::io::AsyncReadExt;
 
 use super::workspace::{Workspace, error, validate_relative};
-use crate::{Error, Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "terminal";
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -37,7 +37,7 @@ impl TerminalTool {
     }
 
     /// Creates the tool with an existing directory as its workspace root.
-    pub fn new(root: impl AsRef<Path>) -> Result<Self, Error> {
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
         Ok(Self {
             shell: Shell::detect(),
             workspace: Workspace::new(root.as_ref(), NAME)?,

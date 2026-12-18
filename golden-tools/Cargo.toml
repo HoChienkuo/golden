@@ -1,0 +1,33 @@
+[package]
+name = "golden-tools"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Built-in Golden agent tools: filesystem sandbox, terminal, and HTTP fetch"
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["fs", "terminal", "fetch"]
+fs = ["dep:globset", "dep:ignore", "dep:regex", "dep:tempfile"]
+terminal = ["dep:windows-sys"]
+fetch = ["dep:reqwest"]
+
+[dependencies]
+golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-features = false, features = ["agent"] }
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+globset = { workspace = true, optional = true }
+ignore = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+
+[dev-dependencies]
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Console"], optional = true }

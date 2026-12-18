@@ -6,6 +6,7 @@ members = [
     "golden-boot",
     "golden-kernel",
     "golden-macros",
+    "golden-tools",
     "golden-agent"
 ]
 

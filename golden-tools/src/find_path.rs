@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::workspace::{Workspace, error, relative_path, resolve, walk};
-use crate::{Error, Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "find_path";
 const MAX_RESULTS: usize = 200;
@@ -18,7 +18,7 @@ pub struct FindPathTool {
 
 impl FindPathTool {
     /// Creates the tool with an existing directory as its workspace root.
-    pub fn new(root: impl AsRef<Path>) -> Result<Self, Error> {
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
         Ok(Self {
             workspace: Workspace::new(root.as_ref(), NAME)?,
         })

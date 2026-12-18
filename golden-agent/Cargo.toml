@@ -17,23 +17,19 @@ reqwest.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
 bytes.workspace = true
-globset.workspace = true
-ignore.workspace = true
-regex.workspace = true
-tempfile.workspace = true
 async-trait.workspace = true
 async-stream.workspace = true
 inventory.workspace = true
 golden-macros = { version = "0.1.13", path = "../golden-macros", features = ["agent"] }
 golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-features = false, features = ["agent"] }
+golden-tools = { version = "0.1.13", path = "../golden-tools", optional = true }
 sqlx = { workspace = true, optional = true}
 uuid.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Console"] }
 
 [features]
-default = []
+default = ["builtin-tools"]
+builtin-tools = ["dep:golden-tools"]
 persistence-sqlite = ["dep:sqlx", "sqlx/sqlite"]
 persistence-mysql = ["dep:sqlx", "sqlx/mysql"]
 persistence-postgres = ["dep:sqlx", "sqlx/postgres"]

@@ -650,22 +650,18 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
- "globset",
  "golden-kernel",
  "golden-macros",
- "ignore",
+ "golden-tools",
  "inventory",
- "regex",
  "reqwest",
  "schemars",
  "serde",
  "serde_json",
  "sqlx",
- "tempfile",
  "thiserror",
  "tokio",
  "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -708,6 +704,25 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "golden-tools"
+version = "0.1.13"
+dependencies = [
+ "async-trait",
+ "globset",
+ "golden-kernel",
+ "ignore",
+ "regex",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

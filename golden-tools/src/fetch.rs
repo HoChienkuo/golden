@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::workspace::error;
-use crate::{Error, Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "fetch";
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -44,24 +44,28 @@ impl FetchTool {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Request`] if the client cannot be built.
+    /// Returns a [`ToolError::Other`] if the client cannot be built.
     ///
     /// ```
-    /// use golden_agent::{FetchTool, reqwest};
+    /// use golden_tools::{FetchTool, reqwest};
     /// use std::time::Duration;
     ///
     /// let builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
     /// let tool = FetchTool::new().with_http_client_builder(builder)?;
-    /// # Ok::<(), golden_agent::Error>(())
+    /// # Ok::<(), golden_tools::ToolError>(())
     /// ```
-    pub fn with_http_client_builder(self, builder: reqwest::ClientBuilder) -> Result<Self, Error> {
+    pub fn with_http_client_builder(
+        self,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self, ToolError> {
         Self::from_builder(builder)
     }
 
-    fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, Error> {
+    fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, ToolError> {
         let client = builder
             .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+            .build()
+            .map_err(|err| ToolError::other(NAME, err))?;
         Ok(Self { client })
     }
 }

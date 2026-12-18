@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, require_missing, temporary_file};
 use super::workspace::{Workspace, error};
-use crate::{Error, Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "copy_path";
 
@@ -19,7 +19,7 @@ pub struct CopyPathTool {
 
 impl CopyPathTool {
     /// Creates the tool with an existing directory as its workspace root.
-    pub fn new(root: impl AsRef<Path>) -> Result<Self, Error> {
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
         Ok(Self {
             workspace: Workspace::new(root.as_ref(), NAME)?,
         })

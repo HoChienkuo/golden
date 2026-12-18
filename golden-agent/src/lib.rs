@@ -19,7 +19,13 @@ pub mod tool {
     };
 }
 
-mod tools;
+/// Built-in tools, re-exported from `golden-tools` while the `builtin-tools`
+/// feature is enabled.
+#[cfg(feature = "builtin-tools")]
+pub use golden_tools::{
+    CopyPathTool, CreateDirectoryTool, DeletePathTool, EditFileTool, FetchTool, FindPathTool,
+    GrepTool, ListDirectoryTool, MovePathTool, ReadFileTool, Shell, TerminalTool, WriteFileTool,
+};
 
 /// The HTTP client version used by providers and FetchTool.
 ///
@@ -28,11 +34,6 @@ mod tools;
 /// `default-features = false` and the desired features. Cargo combines features
 /// for the same resolved package. See [`HttpConfig`] for a shared-client example.
 pub use reqwest;
-
-pub use tools::{
-    CopyPathTool, CreateDirectoryTool, DeletePathTool, EditFileTool, FetchTool, FindPathTool,
-    GrepTool, ListDirectoryTool, MovePathTool, ReadFileTool, Shell, TerminalTool, WriteFileTool,
-};
 
 pub use agent::{
     Agent, AgentBuilder, AgentConfig, AgentEvent, AgentResult, AgentState, AgentStream, Context,
