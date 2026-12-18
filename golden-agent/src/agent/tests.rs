@@ -345,3 +345,129 @@ fn finish_reason_compatibility() {
         Err(Error::InvalidModelResponse(_))
     ));
 }
+
+#[derive(Clone, Default)]
+struct BudgetModel(Arc<Mutex<Vec<ChatRequest>>>);
+
+impl BudgetModel {
+    fn respond(&self, request: &ChatRequest) -> Message {
+        self.0.lock().unwrap().push(request.clone());
+        if request.tools.is_empty() {
+            Message::assistant("summary")
+        } else {
+            Message::assistant("").tool_calls(vec![FinishedModel::call()])
+        }
+    }
+}
+
+#[async_trait]
+impl ChatModel for BudgetModel {
+    async fn chat(&self, request: &ChatRequest) -> Result<ChatResponse, Error> {
+        Ok(ChatResponse {
+            id: "id".into(),
+            model: "mock".into(),
+            message: self.respond(request),
+            finish_reason: None,
+            usage: Some(usage()),
+            inference_speed: None,
+        })
+    }
+    fn chat_stream(&self, request: &ChatRequest) -> ChatStream<'_> {
+        let message = self.respond(request);
+        let event = match message.tool_calls.first() {
+            Some(call) => ChatEvent::ToolCall(call.clone()),
+            None => ChatEvent::Text(message.text().to_owned()),
+        };
+        Box::pin(futures_util::stream::iter([Ok(event)]))
+    }
+}
+
+struct CountingTool(Arc<std::sync::atomic::AtomicUsize>);
+impl crate::Tool for CountingTool {
+    fn spec(&self) -> crate::ToolSpec {
+        CalculateTool.spec().with_return_direct(false)
+    }
+    fn call(
+        &self,
+        args: serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'static, Result<String, Error>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        CalculateTool.call(args)
+    }
+}
+
+#[tokio::test]
+async fn final_answer_reserves_only_the_last_step_in_both_paths() {
+    use crate::{MaxStepsPolicy, ToolChoice};
+    for limit in [1, 2] {
+        let model = BudgetModel::default();
+        let agent = Agent::builder()
+            .model(model.clone())
+            .request(ChatRequest::new("mock").tool_choice(ToolChoice::Required))
+            .system_prompt("original")
+            .tools(ToolSet::new().with_tool(CountingTool(Arc::default())))
+            .max_steps(limit)
+            .max_steps_policy(MaxStepsPolicy::FinalAnswer)
+            .build()
+            .unwrap();
+        let result = agent.invoke(Message::user("go")).await.unwrap();
+        assert_eq!(result.text(), "summary");
+        assert_eq!(result.messages()[0].text(), "original");
+        let mut stream = agent.stream(Message::user("go"));
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            events.push(event.unwrap());
+        }
+        assert!(events.ends_with(&[AgentEvent::Text("summary".into()), AgentEvent::Done]));
+        let requests = model.0.lock().unwrap();
+        assert_eq!(requests.len(), limit * 2);
+        for run in requests.chunks(limit) {
+            let last = run.last().unwrap();
+            assert!(last.tools.is_empty());
+            assert_eq!(last.tool_choice, Some(ToolChoice::None));
+            assert!(last.messages[0].text().starts_with("original"));
+            assert!(last.messages[0].text().ends_with(super::FINAL_INSTRUCTION));
+            if limit == 2 {
+                assert_eq!(run[0].tools.len(), 1);
+                assert_eq!(run[0].tool_choice, Some(ToolChoice::Required));
+                assert_eq!(run[0].messages[0].text(), "original");
+                assert_eq!(last.messages.last().unwrap().role, Role::Tool);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn final_answer_blocks_unexpected_calls_while_default_executes_them() {
+    for reserve in [false, true] {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut builder = Agent::builder()
+            .model(FinishedModel(crate::FinishReason::ToolCalls))
+            .request(ChatRequest::new("mock"))
+            .max_steps(1)
+            .tools(ToolSet::new().with_tool(CountingTool(count.clone())));
+        if reserve {
+            builder = builder.max_steps_policy(crate::MaxStepsPolicy::FinalAnswer);
+        }
+        let agent = builder.build().unwrap();
+        let error = agent.invoke(Message::user("go")).await.err().unwrap();
+        let mut stream = agent.stream(Message::user("go"));
+        let stream_error = loop {
+            match stream.next().await.unwrap() {
+                Ok(_) => assert!(!reserve),
+                Err(error) => break error,
+            }
+        };
+        for error in [error, stream_error] {
+            if reserve {
+                assert!(matches!(error, Error::InvalidModelResponse(_)));
+            } else {
+                assert!(matches!(error, Error::MaxStepsExceeded { steps: 1 }));
+            }
+        }
+        assert_eq!(
+            count.load(std::sync::atomic::Ordering::Relaxed),
+            if reserve { 0 } else { 2 }
+        );
+    }
+}

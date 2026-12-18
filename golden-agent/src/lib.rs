@@ -28,7 +28,7 @@ pub use tools::{
 
 pub use agent::{
     Agent, AgentBuilder, AgentConfig, AgentEvent, AgentResult, AgentState, AgentStream, Context,
-    DynamicPrompt, Middleware, ModelHandler, Retry, ToolHandler, ToolSet,
+    DynamicPrompt, MaxStepsPolicy, Middleware, ModelHandler, Retry, ToolHandler, ToolSet,
 };
 pub use error::{ApiErrorBody, ApiErrorDetail, Error};
 pub use llm::chat::{

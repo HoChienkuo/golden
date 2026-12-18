@@ -24,7 +24,11 @@ pub(crate) fn to_wire_request(
     wire.messages = request.messages.iter().map(to_wire_message).collect();
     wire.tools = (!request.tools.is_empty())
         .then(|| request.tools.iter().map(WireTool::from_tool_spec).collect());
-    wire.tool_choice = request.tool_choice.as_ref().map(to_wire_tool_choice);
+    wire.tool_choice = request
+        .tool_choice
+        .as_ref()
+        .filter(|choice| !request.tools.is_empty() || **choice != ToolChoice::None)
+        .map(to_wire_tool_choice);
     wire.temperature = request.temperature;
     wire.top_p = request.top_p;
     wire.max_completion_tokens = request.max_tokens;
@@ -326,6 +330,16 @@ mod tests {
 
     fn request() -> ChatRequest {
         ChatRequest::new("deepseek-flash").add_message(Message::user("hi"))
+    }
+
+    #[test]
+    fn tool_free_request_omits_both_tool_fields() {
+        let request = ChatRequest::new("mock")
+            .add_message(Message::user("hi"))
+            .tool_choice(ToolChoice::None);
+        let wire = body(&request);
+        assert!(wire.get("tools").is_none());
+        assert!(wire.get("tool_choice").is_none());
     }
 
     #[test]

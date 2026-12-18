@@ -61,7 +61,11 @@ pub(crate) fn build_request(
         messages,
         system,
         tools,
-        tool_choice: request.tool_choice.as_ref().map(translate_tool_choice),
+        tool_choice: request
+            .tool_choice
+            .as_ref()
+            .filter(|choice| !request.tools.is_empty() || **choice != ToolChoice::None)
+            .map(translate_tool_choice),
         stop_sequences: request.stop.clone(),
         stream: stream.then_some(true),
         speed: (request.inference_speed == Some(InferenceSpeed::Fast)).then_some(Speed::Fast),
@@ -319,6 +323,16 @@ mod tests {
 
     fn request_body(request: &ChatRequest) -> serde_json::Value {
         serde_json::to_value(build_request(request, false, 4096).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn tool_free_request_omits_both_tool_fields() {
+        let request = ChatRequest::new("mock")
+            .add_message(Message::user("hi"))
+            .tool_choice(ToolChoice::None);
+        let wire = request_body(&request);
+        assert!(wire.get("tools").is_none());
+        assert!(wire.get("tool_choice").is_none());
     }
 
     #[test]

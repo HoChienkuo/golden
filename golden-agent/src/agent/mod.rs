@@ -35,6 +35,34 @@ pub use result::AgentResult;
 pub use state::AgentState;
 pub use tools::ToolSet;
 
+/// How the agent spends its last permitted model call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MaxStepsPolicy {
+    /// Allow tools on every step and report a limit error if another step is needed.
+    #[default]
+    Error,
+    /// Reserve the last step for a tool-free answer, even when the limit is one.
+    FinalAnswer,
+}
+
+const FINAL_INSTRUCTION: &str = "This is the final step. Do not call tools. Answer the user using the available information. Report completed work and any unfinished items.";
+
+impl MaxStepsPolicy {
+    fn resolve(
+        self,
+        reason: Option<&FinishReason>,
+        calls: &[ToolCall],
+    ) -> Result<StepAction, Error> {
+        let action = resolve_step(reason, calls)?;
+        if self == Self::FinalAnswer && action == StepAction::ExecuteTools {
+            return Err(Error::InvalidModelResponse(
+                "model requested tools during the final answer".into(),
+            ));
+        }
+        Ok(action)
+    }
+}
+
 /// Runtime configuration for an [`Agent`].
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
@@ -157,6 +185,7 @@ pub struct Agent {
     system_prompt: Option<String>,
     middlewares: Vec<Arc<dyn Middleware>>,
     config: AgentConfig,
+    max_steps_policy: MaxStepsPolicy,
     checkpointer: Option<Arc<dyn Checkpointer>>,
     store: Option<Arc<dyn Store>>,
 }
@@ -239,7 +268,6 @@ impl Agent {
         let mut pending: Vec<Message> = messages.into_iter().collect();
         let middlewares = self.middlewares.clone();
         let tools = self.tools.clone();
-        let request = self.request.clone();
         let config = self.config.clone();
         let model = Arc::clone(&self.model);
 
@@ -275,9 +303,7 @@ impl Agent {
                     }
                 }
 
-                let mut step_request = request.clone();
-                step_request.messages = state.messages.clone();
-                step_request.tools = self.tools.specs();
+                let (step_request, policy) = self.build_request(&state, steps);
 
                 let mut text = String::new();
                 let mut reasoning = String::new();
@@ -330,7 +356,7 @@ impl Agent {
                     tool_calls = message.tool_calls.clone();
                     message
                 };
-                let action = match resolve_step(finish_reason.as_ref(), &tool_calls) {
+                let action = match policy.resolve(finish_reason.as_ref(), &tool_calls) {
                     Ok(action) => action,
                     Err(error) => {
                         yield Ok(StreamUpdate::Usage(usage));
@@ -503,8 +529,9 @@ impl Agent {
                 middleware.before_model(state).await?;
             }
 
-            let response = model.handle(self.build_request(state)).await?;
-            let action = resolve_step(
+            let (request, policy) = self.build_request(state, steps);
+            let response = model.handle(request).await?;
+            let action = policy.resolve(
                 response.finish_reason.as_ref(),
                 &response.message.tool_calls,
             )?;
@@ -569,11 +596,33 @@ impl Agent {
     }
 
     /// Builds the request for one step from the base request.
-    fn build_request(&self, state: &AgentState) -> ChatRequest {
+    fn build_request(&self, state: &AgentState, steps: usize) -> (ChatRequest, MaxStepsPolicy) {
         let mut request = self.request.clone();
         request.messages = state.messages.clone();
-        request.tools = self.tools.specs();
-        request
+        if self.max_steps_policy == MaxStepsPolicy::FinalAnswer
+            && steps + 1 == self.config.max_steps
+        {
+            request.tools.clear();
+            request.tool_choice = Some(crate::ToolChoice::None);
+            // Only amend the outgoing request, never the checkpoint or dynamic prompt.
+            if let Some(Message {
+                role: Role::System,
+                content: Content::Text(text),
+                ..
+            }) = request.messages.first_mut()
+            {
+                text.push_str("\n\n");
+                text.push_str(FINAL_INSTRUCTION);
+            } else {
+                request
+                    .messages
+                    .insert(0, Message::system(FINAL_INSTRUCTION));
+            }
+            (request, MaxStepsPolicy::FinalAnswer)
+        } else {
+            request.tools = self.tools.specs();
+            (request, MaxStepsPolicy::Error)
+        }
     }
 
     /// Persists the new conversation messages accumulated for this step.
@@ -697,6 +746,7 @@ pub struct AgentBuilder {
     system_prompt: Option<String>,
     middlewares: Vec<Arc<dyn Middleware>>,
     config: AgentConfig,
+    max_steps_policy: MaxStepsPolicy,
     checkpointer: Option<Arc<dyn Checkpointer>>,
     store: Option<Arc<dyn Store>>,
 }
@@ -756,6 +806,12 @@ impl AgentBuilder {
         self
     }
 
+    /// Chooses how to use the last step. Defaults to [`MaxStepsPolicy::Error`].
+    pub fn max_steps_policy(mut self, policy: MaxStepsPolicy) -> Self {
+        self.max_steps_policy = policy;
+        self
+    }
+
     /// Sets how many tool calls from one model response may run concurrently.
     ///
     /// `1` runs them sequentially; values above one enable parallel execution.
@@ -804,6 +860,7 @@ impl AgentBuilder {
             system_prompt: self.system_prompt,
             middlewares: self.middlewares,
             config: self.config,
+            max_steps_policy: self.max_steps_policy,
             checkpointer: self.checkpointer,
             store: self.store,
         })
