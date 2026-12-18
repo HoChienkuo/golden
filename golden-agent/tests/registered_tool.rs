@@ -60,3 +60,56 @@ async fn tool_schema_preserves_nested_fields_and_parameter_overrides() {
     let args = json!({"order": {"items": ["book", "pen"]}, "priority": true});
     assert_eq!(tool.call(args).await.unwrap(), "2");
 }
+
+#[tool]
+async fn greet(name: String, suffix: Option<String>) -> String {
+    format!("{name}{}", suffix.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn required_and_optional_arguments_match_the_schema() {
+    let tool = golden_agent::ToolSet::registered()
+        .unwrap()
+        .get("greet")
+        .unwrap();
+    assert_eq!(tool.spec().input_schema["required"], json!(["name"]));
+    for args in [
+        json!({}),
+        json!({"name":false}),
+        json!({"name":"A","suffix":42}),
+    ] {
+        assert!(tool.call(args).await.is_err());
+    }
+    for args in [json!({"name":"A"}), json!({"name":"A","suffix":null})] {
+        assert_eq!(tool.call(args).await.unwrap(), r#""A""#);
+    }
+}
+
+#[tokio::test]
+async fn selection_rejects_unknown_names_and_runtime_additions_restore_tools() {
+    use golden_agent::{Error, ToolSet};
+    let all = ToolSet::registered().unwrap();
+    assert!(
+        matches!(all.clone().only(["increment", "missing"]), Err(Error::UnknownTool { name }) if name == "missing")
+    );
+    let selected = all.only(["increment", "increment"]).unwrap();
+    assert_eq!(selected.len(), 1);
+    assert!(selected.get("greet").is_none());
+    let greet = registered_tools()
+        .unwrap()
+        .into_iter()
+        .find(|tool| tool.name == "greet")
+        .unwrap();
+    let expanded = selected.with_tool(greet);
+    assert_eq!(expanded.len(), 2);
+    assert!(expanded.get("greet").is_some());
+    assert_eq!(
+        expanded
+            .get("increment")
+            .unwrap()
+            .call(json!({"value":1}))
+            .await
+            .unwrap(),
+        "2"
+    );
+}

@@ -366,7 +366,7 @@ impl Agent {
                 };
                 record_message(&mut state, &mut pending, message);
 
-                for middleware in &middlewares {
+                for middleware in middlewares.iter().rev() {
                     if let Err(error) = middleware.after_model(&mut state).await {
                         yield Err(error);
                         return;
@@ -380,7 +380,7 @@ impl Agent {
                         yield Err(error);
                         return;
                     }
-                    for middleware in &middlewares {
+                    for middleware in middlewares.iter().rev() {
                         if let Err(error) = middleware.after_agent(&mut state).await {
                             yield Err(error);
                             return;
@@ -456,7 +456,7 @@ impl Agent {
                         yield Err(error);
                         return;
                     }
-                    for middleware in &middlewares {
+                    for middleware in middlewares.iter().rev() {
                         if let Err(error) = middleware.after_agent(&mut state).await {
                             yield Err(error);
                             return;
@@ -537,7 +537,7 @@ impl Agent {
             )?;
             record_message(state, pending, response.message.clone());
 
-            for middleware in &self.middlewares {
+            for middleware in self.middlewares.iter().rev() {
                 middleware.after_model(state).await?;
             }
 
@@ -588,7 +588,7 @@ impl Agent {
             steps += 1;
         };
 
-        for middleware in &self.middlewares {
+        for middleware in self.middlewares.iter().rev() {
             middleware.after_agent(state).await?;
         }
 

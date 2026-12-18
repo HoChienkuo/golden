@@ -467,3 +467,330 @@ async fn final_answer_blocks_unexpected_calls_while_default_executes_them() {
         );
     }
 }
+
+// A scripted tool round followed by a final answer. Capture the actual follow-up
+// request so streaming and non-streaming history can be compared directly.
+#[derive(Clone)]
+struct ToolRound {
+    calls: Vec<ToolCall>,
+    follow_up: Arc<Mutex<Vec<Message>>>,
+}
+
+impl ToolRound {
+    fn new(calls: Vec<ToolCall>) -> Self {
+        Self {
+            calls,
+            follow_up: Arc::default(),
+        }
+    }
+
+    fn respond(&self, request: &ChatRequest) -> (Message, Usage) {
+        if request.messages.last().unwrap().role == Role::User {
+            return (
+                Message::assistant("").tool_calls(self.calls.clone()),
+                usage(),
+            );
+        }
+        let mut history = self.follow_up.lock().unwrap();
+        assert!(history.is_empty(), "unexpected extra model call");
+        *history = request.messages.clone();
+        (Message::assistant("done"), Self::final_usage())
+    }
+
+    fn final_usage() -> Usage {
+        Usage {
+            prompt_tokens: 20,
+            completion_tokens: 4,
+            total_tokens: 24,
+            reasoning_tokens: None,
+        }
+    }
+}
+
+#[async_trait]
+impl ChatModel for ToolRound {
+    async fn chat(&self, request: &ChatRequest) -> Result<ChatResponse, Error> {
+        let (message, usage) = self.respond(request);
+        Ok(ChatResponse {
+            id: "id".into(),
+            model: "mock".into(),
+            message,
+            finish_reason: None,
+            usage: Some(usage),
+            inference_speed: None,
+        })
+    }
+    fn chat_stream(&self, request: &ChatRequest) -> ChatStream<'_> {
+        let (message, usage) = self.respond(request);
+        let mut events = if message.tool_calls.is_empty() {
+            vec![ChatEvent::Text(message.text().to_owned())]
+        } else {
+            message
+                .tool_calls
+                .into_iter()
+                .map(ChatEvent::ToolCall)
+                .collect()
+        };
+        events.push(ChatEvent::Usage(usage));
+        Box::pin(futures_util::stream::iter(events.into_iter().map(Ok)))
+    }
+}
+
+#[derive(Default)]
+struct OrderedTool(tokio::sync::Notify);
+
+#[async_trait]
+impl crate::Tool for OrderedTool {
+    fn spec(&self) -> crate::ToolSpec {
+        CalculateTool.spec().with_return_direct(false)
+    }
+    async fn call(&self, args: serde_json::Value) -> Result<String, Error> {
+        // The first call cannot complete until the second has run.
+        if args["result"] == 1 {
+            self.0.notified().await;
+        } else {
+            self.0.notify_one();
+        }
+        Ok(args["result"].to_string())
+    }
+}
+
+#[tokio::test]
+async fn parallel_results_stream_live_but_reach_the_model_in_call_order() {
+    let calls: Vec<_> = (1..=2)
+        .map(|n| ToolCall {
+            id: format!("c{n}"),
+            arguments: json!({"result":n}).to_string(),
+            ..FinishedModel::call()
+        })
+        .collect();
+    let mut expected_history = None;
+    for streaming in [false, true] {
+        let model = ToolRound::new(calls.clone());
+        let agent = Agent::builder()
+            .model(model.clone())
+            .request(ChatRequest::new("mock"))
+            .tools(ToolSet::new().with_tool(OrderedTool::default()))
+            .max_concurrent_tool_calls(2)
+            .build()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            if streaming {
+                let mut stream = agent.stream(Message::user("go"));
+                for call in &calls {
+                    assert_eq!(
+                        stream.next().await.unwrap().unwrap(),
+                        AgentEvent::ToolCall(call.clone())
+                    );
+                }
+                assert_eq!(stream.usage(), Some(&usage()));
+                for i in [1, 0] {
+                    assert_eq!(
+                        stream.next().await.unwrap().unwrap(),
+                        AgentEvent::ToolResult {
+                            call: calls[i].clone(),
+                            content: (i + 1).to_string()
+                        }
+                    );
+                }
+                assert_eq!(
+                    stream.next().await.unwrap().unwrap(),
+                    AgentEvent::Text("done".into())
+                );
+                assert_eq!(stream.next().await.unwrap().unwrap(), AgentEvent::Done);
+                assert_eq!(stream.usage(), Some(&ToolRound::final_usage()));
+                assert!(stream.next().await.is_none());
+            } else {
+                let result = agent.invoke(Message::user("go")).await.unwrap();
+                assert_eq!(result.text(), "done");
+                assert_eq!(result.usage(), Some(&ToolRound::final_usage()));
+                expected_history = Some(result.messages()[..result.messages().len() - 1].to_vec());
+            }
+        })
+        .await
+        .expect("parallel calls stalled");
+        let history = model.follow_up.lock().unwrap();
+        assert_eq!(history.as_slice(), expected_history.as_deref().unwrap());
+        assert_eq!(
+            &history[2..],
+            &[
+                Message::assistant("").tool_calls(calls.clone()),
+                Message::tool("c1", "1"),
+                Message::tool("c2", "2")
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn batch_never_starts_more_calls_than_the_limit() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Blocked(AtomicUsize);
+    #[async_trait]
+    impl super::ToolHandler for Blocked {
+        async fn handle(&self, _: ToolCall) -> Result<String, Error> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::future::pending().await
+        }
+    }
+    for (limit, expected) in [(0, 1), (1, 1), (2, 2), (8, 4)] {
+        let tool = Arc::new(Blocked(AtomicUsize::new(0)));
+        let mut batch = Box::pin(super::execute_tool_batch(
+            tool.clone(),
+            vec![FinishedModel::call(); 4],
+            limit,
+        ));
+        assert!(futures_util::poll!(batch.next()).is_pending());
+        assert_eq!(tool.0.load(Ordering::SeqCst), expected);
+    }
+}
+
+#[tokio::test]
+async fn tool_failures_are_reported_to_the_model_or_abort_both_paths() {
+    use futures_util::TryStreamExt;
+    for abort in [false, true] {
+        for streaming in [false, true] {
+            let model = ToolRound::new(vec![FinishedModel::call()]);
+            let agent = Agent::builder()
+                .model(model.clone())
+                .request(ChatRequest::new("mock"))
+                .config(crate::AgentConfig {
+                    abort_on_tool_error: abort,
+                    ..Default::default()
+                })
+                .build()
+                .unwrap();
+            let outcome = if streaming {
+                agent
+                    .stream(Message::user("go"))
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map(|events| {
+                        assert_eq!(events.last(), Some(&AgentEvent::Done));
+                    })
+            } else {
+                agent
+                    .invoke(Message::user("go"))
+                    .await
+                    .map(|result| assert_eq!(result.text(), "done"))
+            };
+            let history = model.follow_up.lock().unwrap();
+            if abort {
+                assert!(matches!(outcome,Err(Error::UnknownTool{name}) if name=="calculate"));
+                assert!(history.is_empty());
+            } else {
+                outcome.unwrap();
+                let error = Error::UnknownTool {
+                    name: "calculate".into(),
+                };
+                assert_eq!(
+                    history.last(),
+                    Some(&Message::tool_error("id", format!("Error: {error}")))
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn middleware_can_replace_a_tool_result_without_executing_the_tool() {
+    struct Intercept;
+    #[async_trait]
+    impl super::Middleware for Intercept {
+        async fn wrap_tool_call(
+            &self,
+            call: ToolCall,
+            _: &dyn super::ToolHandler,
+        ) -> Result<String, Error> {
+            assert_eq!(call.name, "calculate");
+            Ok("cached".into())
+        }
+    }
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let model = ToolRound::new(vec![FinishedModel::call()]);
+    let agent = Agent::builder()
+        .model(model.clone())
+        .request(ChatRequest::new("mock"))
+        .tools(ToolSet::new().with_tool(CountingTool(count.clone())))
+        .middleware(Intercept)
+        .build()
+        .unwrap();
+    agent.invoke(Message::user("go")).await.unwrap();
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(
+        model.follow_up.lock().unwrap().last(),
+        Some(&Message::tool("id", "cached"))
+    );
+}
+
+#[tokio::test]
+async fn resumed_thread_replays_a_streamed_tool_turn_once_without_reexecuting_it() {
+    use futures_util::TryStreamExt;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let agent = Agent::builder()
+        .model(BudgetModel::default())
+        .request(ChatRequest::new("mock"))
+        .tools(ToolSet::new().with_tool(CountingTool(calls.clone())))
+        .max_steps(2)
+        .max_steps_policy(crate::MaxStepsPolicy::FinalAnswer)
+        .checkpointer(InMemoryCheckpointer::new())
+        .build()
+        .unwrap();
+    let mut context = Context::new();
+    context.insert(ThreadId("first".into()));
+    agent
+        .stream_with_context(Message::user("one"), context.clone())
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    let second = agent
+        .invoke_with_context(Message::user("two"), context)
+        .await
+        .unwrap();
+    let turn = |question: &str| {
+        [
+            Message::user(question),
+            Message::assistant("").tool_calls(vec![FinishedModel::call()]),
+            Message::tool("id", r#"{"result":36}"#),
+            Message::assistant("summary"),
+        ]
+    };
+    let assert_turn = |messages: &[Message], question: &str| {
+        assert_eq!(messages.len(), 4);
+        for (actual, expected) in messages.iter().zip(turn(question)) {
+            assert_eq!(actual.role, expected.role);
+            assert_eq!(actual.content, expected.content);
+            assert_eq!(actual.tool_calls, expected.tool_calls);
+            assert_eq!(actual.tool_call_id, expected.tool_call_id);
+        }
+    };
+    let restored = &second.messages()[1..5];
+    let run = restored[0].run_id.as_ref().unwrap();
+    assert!(restored.iter().all(|m| m.run_id.as_ref() == Some(run)));
+    assert_turn(restored, "one");
+    assert_turn(&second.messages()[5..], "two");
+    let mut other = Context::new();
+    other.insert(ThreadId("second".into()));
+    let third = agent
+        .invoke_with_context(Message::user("three"), other)
+        .await
+        .unwrap();
+    assert_turn(&third.messages()[1..], "three");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn malformed_json_never_reaches_the_tool_but_empty_arguments_are_allowed() {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tools = ToolSet::new().with_tool(CountingTool(count.clone()));
+    let handler = super::middleware::tool_chain(tools, &[]);
+    let mut call = FinishedModel::call();
+    call.arguments = "{".into();
+    assert!(
+        matches!(handler.handle(call.clone()).await,Err(Error::Tool{name,..}) if name=="calculate")
+    );
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    call.arguments = "  ".into();
+    assert_eq!(handler.handle(call).await.unwrap(), r#"{"result":null}"#);
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
