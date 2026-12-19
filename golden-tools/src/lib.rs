@@ -35,7 +35,7 @@ pub use terminal::{Shell, TerminalTool};
 pub use golden_kernel::__private;
 /// The kernel tool contract these tools implement.
 pub use golden_kernel::tool;
-pub use golden_kernel::tool::{Tool, ToolError, ToolSpec, parse_arguments};
+pub use golden_kernel::tool::{Tool, ToolAnnotations, ToolError, ToolSpec, parse_arguments};
 pub use golden_macros::tool;
 extern crate self as golden_tools;
 

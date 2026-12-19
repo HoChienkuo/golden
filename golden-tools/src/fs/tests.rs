@@ -25,6 +25,57 @@ async fn call(tool: impl Tool, args: Value) -> Value {
     serde_json::from_str(&tool.call(args).await.unwrap()).unwrap()
 }
 
+#[test]
+fn workspace_tools_declare_what_they_do_to_the_workspace() {
+    let workspace = TestWorkspace::new();
+    let root = &workspace.0;
+
+    for spec in [
+        ReadFileTool::new(root).unwrap().spec(),
+        GrepTool::new(root).unwrap().spec(),
+        FindPathTool::new(root).unwrap().spec(),
+        ListDirectoryTool::new(root).unwrap().spec(),
+    ] {
+        let flags = spec.annotations;
+        assert!(
+            flags.read_only && !flags.destructive && flags.idempotent,
+            "{} must be a repeatable read",
+            spec.name
+        );
+        assert!(
+            !flags.open_world,
+            "{} stays inside the workspace",
+            spec.name
+        );
+    }
+
+    for spec in [
+        WriteFileTool::new(root).unwrap().spec(),
+        CreateDirectoryTool::new(root).unwrap().spec(),
+        CopyPathTool::new(root).unwrap().spec(),
+    ] {
+        let flags = spec.annotations;
+        assert!(
+            !flags.read_only && !flags.destructive,
+            "{} cannot overwrite what already exists",
+            spec.name
+        );
+    }
+
+    for spec in [
+        EditFileTool::new(root).unwrap().spec(),
+        DeletePathTool::new(root).unwrap().spec(),
+        MovePathTool::new(root).unwrap().spec(),
+    ] {
+        let flags = spec.annotations;
+        assert!(
+            !flags.read_only && flags.destructive && !flags.open_world,
+            "{} can lose existing workspace content",
+            spec.name
+        );
+    }
+}
+
 #[tokio::test]
 async fn find_and_grep_skip_ignored_files() {
     let workspace = TestWorkspace::new();

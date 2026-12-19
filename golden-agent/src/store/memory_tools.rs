@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::store::{Namespace, Store};
-use crate::tool::{Tool, ToolError, ToolSpec};
+use crate::tool::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 /// A tool that saves a fact into the [`Store`] under a namespace.
 ///
@@ -48,6 +48,7 @@ impl Tool for RememberTool {
             "remember",
             "Save a fact or preference under a namespace for later recall.",
         )
+        .with_annotations(ToolAnnotations::MUTATING)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {
@@ -68,6 +69,7 @@ impl Tool for RememberTool {
 impl Tool for RecallTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::builtin::<RecallArgs>("recall", "Recall saved facts under a namespace prefix.")
+            .with_annotations(ToolAnnotations::READ_ONLY)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

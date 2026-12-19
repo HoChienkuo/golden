@@ -16,6 +16,73 @@ use std::borrow::Cow;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
+/// What a tool does to the world, so a host can decide policy without a table of
+/// tool names.
+///
+/// Providers never see these flags, exactly like
+/// [`return_direct`](ToolSpec::return_direct): they drive approval prompts,
+/// auto-retry, and sandbox escalation in the application. The [`Default`] impl
+/// describes the worst case, so a tool that forgets to annotate itself is
+/// treated as able to change and destroy state rather than as harmless.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolAnnotations {
+    /// The tool only reads state and cannot change anything.
+    pub read_only: bool,
+    /// A call can destroy data that cannot be recovered afterwards.
+    pub destructive: bool,
+    /// Repeating a call with the same arguments leaves the state unchanged.
+    pub idempotent: bool,
+    /// The tool reaches outside the application, for example over the network.
+    pub open_world: bool,
+}
+
+impl Default for ToolAnnotations {
+    fn default() -> Self {
+        Self::CONSERVATIVE
+    }
+}
+
+impl ToolAnnotations {
+    /// The worst-case assumption for a tool that declares nothing: it may change
+    /// and destroy state out in the open world. Also the [`Default`] value, and
+    /// usable in a `static` where [`Default::default`] is not.
+    pub const CONSERVATIVE: Self = Self {
+        read_only: false,
+        destructive: true,
+        idempotent: false,
+        open_world: true,
+    };
+
+    /// Reads workspace state and never writes it back.
+    pub const READ_ONLY: Self = Self {
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        open_world: false,
+    };
+    /// Adds an entry without being able to touch an existing one.
+    pub const CREATING: Self = Self {
+        read_only: false,
+        destructive: false,
+        idempotent: false,
+        open_world: false,
+    };
+    /// Rewrites or removes existing data.
+    pub const MUTATING: Self = Self {
+        read_only: false,
+        destructive: true,
+        idempotent: false,
+        open_world: false,
+    };
+    /// Reads a remote resource without writing anything.
+    pub const REMOTE_READ: Self = Self {
+        read_only: true,
+        destructive: false,
+        idempotent: false,
+        open_world: true,
+    };
+}
+
 /// A provider-neutral description of a tool exposed to a language model.
 ///
 /// This is the common currency between the `#[tool]` registry and each
@@ -35,6 +102,11 @@ pub struct ToolSpec {
     ///
     /// Providers never see this flag; it only drives the agent loop.
     pub return_direct: bool,
+    /// What the tool does to the world, for host policy such as approval prompts.
+    ///
+    /// Providers never see these flags either. Leave them at
+    /// [`ToolAnnotations::default`] when nothing is known about a tool.
+    pub annotations: ToolAnnotations,
 }
 
 impl ToolSpec {
@@ -50,6 +122,7 @@ impl ToolSpec {
             description: description.into(),
             input_schema,
             return_direct: false,
+            annotations: ToolAnnotations::default(),
         }
     }
 
@@ -90,6 +163,12 @@ impl ToolSpec {
     /// Sets whether the agent ends the run with this tool's result.
     pub fn with_return_direct(mut self, return_direct: bool) -> Self {
         self.return_direct = return_direct;
+        self
+    }
+
+    /// Sets what the tool does to the world, as a block.
+    pub fn with_annotations(mut self, annotations: ToolAnnotations) -> Self {
+        self.annotations = annotations;
         self
     }
 }
@@ -193,6 +272,8 @@ pub struct ToolDefinition {
     pub call: fn(Value) -> BoxFuture<'static, Result<String, ToolError>>,
     /// Whether the agent ends the run with this tool's result.
     pub return_direct: bool,
+    /// What the tool does to the world, for host policy.
+    pub annotations: ToolAnnotations,
 }
 
 #[async_trait]
@@ -203,6 +284,7 @@ impl Tool for ToolDefinition {
             description: Cow::Borrowed(self.description),
             input_schema: (self.schema)(),
             return_direct: self.return_direct,
+            annotations: self.annotations,
         }
     }
 
@@ -280,6 +362,7 @@ mod tests {
             schema: || json!({}),
             call: |_| Box::pin(async { Ok("first".to_owned()) }),
             return_direct: false,
+            annotations: ToolAnnotations::CONSERVATIVE,
         }
     }
 
@@ -290,6 +373,7 @@ mod tests {
             schema: || json!({}),
             call: |_| Box::pin(async { Ok("second".to_owned()) }),
             return_direct: false,
+            annotations: ToolAnnotations::CONSERVATIVE,
         }
     }
 
@@ -300,6 +384,33 @@ mod tests {
             .expect("two tools share the name `dup_tool`");
         assert!(matches!(error, ToolError::Duplicate { .. }));
         assert_eq!(error.to_string(), "duplicate tool name: dup_tool");
+    }
+
+    #[test]
+    fn unannotated_tools_default_to_the_worst_case() {
+        let spec = ToolSpec::new("plain", "Declares nothing.", json!({}));
+        assert_eq!(spec.annotations, ToolAnnotations::CONSERVATIVE);
+        assert!(
+            spec.annotations.destructive && spec.annotations.open_world,
+            "an unknown tool must not be assumed harmless"
+        );
+        assert!(!spec.annotations.read_only && !spec.annotations.idempotent);
+
+        let reader = spec.with_annotations(ToolAnnotations::READ_ONLY);
+        assert!(reader.annotations.read_only && !reader.annotations.destructive);
+    }
+
+    #[test]
+    fn registered_definitions_carry_annotations_into_their_spec() {
+        let definition = ToolDefinition {
+            name: "annotated",
+            description: "declares itself read-only",
+            schema: || json!({}),
+            call: |_| Box::pin(async { Ok("done".to_owned()) }),
+            return_direct: false,
+            annotations: ToolAnnotations::READ_ONLY,
+        };
+        assert!(definition.spec().annotations.read_only);
     }
 
     #[test]

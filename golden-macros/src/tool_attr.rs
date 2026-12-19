@@ -23,6 +23,12 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
         .description
         .unwrap_or_else(|| extract_docs(&function));
     let return_direct = attributes.return_direct;
+    // Unset flags repeat the conservative ToolAnnotations defaults, so the
+    // generated literal always sets every field.
+    let read_only = attributes.annotations.read_only.unwrap_or(false);
+    let destructive = attributes.annotations.destructive.unwrap_or(true);
+    let idempotent = attributes.annotations.idempotent.unwrap_or(false);
+    let open_world = attributes.annotations.open_world.unwrap_or(true);
 
     let tool_root = crate::crate_path::tool_root()?;
 
@@ -132,6 +138,12 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
                 schema: #schema_ident,
                 call: #register_ident,
                 return_direct: #return_direct,
+                annotations: #tool_root::__private::ToolAnnotations {
+                    read_only: #read_only,
+                    destructive: #destructive,
+                    idempotent: #idempotent,
+                    open_world: #open_world,
+                },
             }
         }
     })
@@ -141,18 +153,44 @@ struct ToolAttributes {
     name: Option<String>,
     description: Option<String>,
     return_direct: bool,
+    annotations: Annotations,
+}
+
+/// The `#[tool]` flags describing what a tool does to the world. An unset flag
+/// keeps the conservative `ToolAnnotations` default, so a tool that declares
+/// nothing is still treated as able to destroy state.
+#[derive(Default)]
+struct Annotations {
+    read_only: Option<bool>,
+    destructive: Option<bool>,
+    idempotent: Option<bool>,
+    open_world: Option<bool>,
+}
+
+impl Annotations {
+    /// The name of each flag and the slot holding its declared value.
+    fn slots(&mut self) -> [(&'static str, &mut Option<bool>); 4] {
+        [
+            ("read_only", &mut self.read_only),
+            ("destructive", &mut self.destructive),
+            ("idempotent", &mut self.idempotent),
+            ("open_world", &mut self.open_world),
+        ]
+    }
 }
 
 fn parse_attributes(arguments: TokenStream) -> syn::Result<ToolAttributes> {
     let mut name = None;
     let mut description = None;
     let mut return_direct = false;
+    let mut annotations = Annotations::default();
 
     if arguments.is_empty() {
         return Ok(ToolAttributes {
             name,
             description,
             return_direct,
+            annotations,
         });
     }
 
@@ -162,40 +200,30 @@ fn parse_attributes(arguments: TokenStream) -> syn::Result<ToolAttributes> {
     let arguments = parser.parse(arguments)?;
 
     for argument in &arguments {
-        if argument.path().is_ident("return_direct") {
-            return_direct = match argument {
-                syn::Meta::Path(_) => true,
-                syn::Meta::NameValue(name_value) => match &name_value.value {
-                    syn::Expr::Lit(syn::ExprLit {
-                        lit: syn::Lit::Bool(value),
-                        ..
-                    }) => value.value(),
-                    _ => {
-                        return Err(Error::new_spanned(
-                            &name_value.value,
-                            "`return_direct` must be `true` or `false`",
-                        ));
-                    }
-                },
-                _ => {
-                    return Err(Error::new_spanned(
-                        argument,
-                        "`return_direct` takes no list; write `return_direct` or `return_direct = true`",
-                    ));
-                }
-            };
+        let path = argument.path();
+        if path.is_ident("return_direct") {
+            return_direct = parse_flag(argument, "`return_direct`")?;
+            continue;
+        }
+        if let Some((key, slot)) = annotations
+            .slots()
+            .into_iter()
+            .find(|(key, _)| path.is_ident(key))
+        {
+            *slot = Some(parse_flag(argument, &format!("`{key}`"))?);
             continue;
         }
 
-        if !argument.path().is_ident("name") && !argument.path().is_ident("description") {
+        if !path.is_ident("name") && !path.is_ident("description") {
             return Err(Error::new_spanned(
-                argument.path(),
-                "unsupported `#[tool]` argument; expected `name`, `description`, or `return_direct`",
+                path,
+                "unsupported `#[tool]` argument; expected `name`, `description`, `return_direct`, \
+                 `read_only`, `destructive`, `idempotent`, or `open_world`",
             ));
         }
 
         let syn::Meta::NameValue(name_value) = argument else {
-            let which = if argument.path().is_ident("name") {
+            let which = if path.is_ident("name") {
                 "name"
             } else {
                 "description"
@@ -205,7 +233,6 @@ fn parse_attributes(arguments: TokenStream) -> syn::Result<ToolAttributes> {
                 format!("`{which}` must be a string literal"),
             ));
         };
-
         let value = match &name_value.value {
             syn::Expr::Lit(syn::ExprLit {
                 lit: syn::Lit::Str(s),
@@ -235,7 +262,30 @@ fn parse_attributes(arguments: TokenStream) -> syn::Result<ToolAttributes> {
         name,
         description,
         return_direct,
+        annotations,
     })
+}
+
+/// Reads a boolean flag written bare (`read_only`) or explicit
+/// (`read_only = true` / `false`).
+fn parse_flag(argument: &syn::Meta, label: &str) -> syn::Result<bool> {
+    match argument {
+        syn::Meta::Path(_) => Ok(true),
+        syn::Meta::NameValue(name_value) => match &name_value.value {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Bool(value),
+                ..
+            }) => Ok(value.value()),
+            _ => Err(Error::new_spanned(
+                &name_value.value,
+                format!("{label} must be `true` or `false`"),
+            )),
+        },
+        _ => Err(Error::new_spanned(
+            argument,
+            format!("{label} takes no list; write it bare or as `{label} = true`"),
+        )),
+    }
 }
 
 fn extract_docs(function: &ItemFn) -> String {

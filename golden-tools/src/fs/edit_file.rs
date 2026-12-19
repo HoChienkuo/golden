@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, write_text};
 use crate::workspace::Workspace;
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "edit_file";
 /// Upper bound on the replacements one call may carry, so a single oversized
@@ -60,6 +60,7 @@ impl Tool for EditFileTool {
              missing one leaves the file untouched. old_text must be copied verbatim from a recent \
              read_file and must match exactly once, unless replace_all renames every occurrence.",
         )
+        .with_annotations(ToolAnnotations::MUTATING)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

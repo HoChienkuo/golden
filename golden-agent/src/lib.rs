@@ -14,8 +14,8 @@ pub mod store;
 /// The tool contract, re-exported from the kernel's `tool` domain.
 pub mod tool {
     pub use golden_kernel::tool::{
-        FromToolSpec, Tool, ToolDefinition, ToolError, ToolSpec, input_schema, parse_arguments,
-        registered_tools, render_tools, tool_specs,
+        FromToolSpec, Tool, ToolAnnotations, ToolDefinition, ToolError, ToolSpec, input_schema,
+        parse_arguments, registered_tools, render_tools, tool_specs,
     };
 }
 
@@ -43,8 +43,8 @@ pub use llm::{
     LlamaCppLlm, ModelCatalog, ModelInfo, OllamaLlm, OpenAiLlm, OpenAiModel,
 };
 pub use tool::{
-    FromToolSpec, Tool, ToolDefinition, ToolError, ToolSpec, parse_arguments, registered_tools,
-    render_tools, tool_specs,
+    FromToolSpec, Tool, ToolAnnotations, ToolDefinition, ToolError, ToolSpec, parse_arguments,
+    registered_tools, render_tools, tool_specs,
 };
 
 #[doc(inline)]

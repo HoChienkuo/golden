@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Output, file};
-use crate::{Tool, ToolError, ToolSpec, workspace::Workspace};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec, workspace::Workspace};
 
 const NAME: &str = "read_document";
 
@@ -50,6 +50,7 @@ impl Tool for ReadDocumentTool {
                 "Read workspace document text ({formats}). No OCR. Resume with start=next_start when truncated."
             ),
         )
+        .with_annotations(ToolAnnotations::READ_ONLY)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

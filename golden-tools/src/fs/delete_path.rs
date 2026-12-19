@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::mutation::path_for_mutation;
 use crate::workspace::Workspace;
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "delete_path";
 
@@ -42,6 +42,7 @@ impl Tool for DeletePathTool {
             NAME,
             "Delete a workspace file or directory. Non-empty directories require recursive: true.",
         )
+        .with_annotations(ToolAnnotations::MUTATING)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

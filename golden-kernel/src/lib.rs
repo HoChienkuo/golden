@@ -10,8 +10,8 @@ pub mod tool;
 
 #[cfg(feature = "tool")]
 pub use tool::{
-    FromToolSpec, Tool, ToolDefinition, ToolError, ToolSpec, input_schema, parse_arguments,
-    registered_tools, render_tools, tool_specs,
+    FromToolSpec, Tool, ToolAnnotations, ToolDefinition, ToolError, ToolSpec, input_schema,
+    parse_arguments, registered_tools, render_tools, tool_specs,
 };
 
 #[cfg(feature = "web")]
@@ -46,7 +46,7 @@ pub use routing::{RouteDefinition, create_router};
 #[doc(hidden)]
 pub mod __private {
     #[cfg(feature = "tool")]
-    pub use crate::tool::{ToolDefinition, input_schema};
+    pub use crate::tool::{ToolAnnotations, ToolDefinition, input_schema};
     #[cfg(feature = "web")]
     pub use axum;
     pub use inventory;

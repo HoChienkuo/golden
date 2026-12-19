@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::workspace::{Workspace, relative_path, resolve, walk};
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "find_path";
 const MAX_RESULTS: usize = 200;
@@ -42,6 +42,7 @@ impl Tool for FindPathTool {
             NAME,
             "Find paths by glob, for example '**/*.rs'. Skips hidden and ignored entries.",
         )
+        .with_annotations(ToolAnnotations::READ_ONLY)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

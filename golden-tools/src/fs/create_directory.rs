@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::mutation::path_for_mutation;
 use crate::workspace::Workspace;
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "create_directory";
 
@@ -39,6 +39,7 @@ impl Tool for CreateDirectoryTool {
             NAME,
             "Create a workspace directory and any missing parent directories.",
         )
+        .with_annotations(ToolAnnotations::CREATING)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

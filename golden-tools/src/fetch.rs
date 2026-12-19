@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "fetch";
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -86,6 +86,7 @@ impl Tool for FetchTool {
             NAME,
             "Fetch an http or https URL and return its content as Markdown. Redirects are followed up to 10 hops.",
         )
+        .with_annotations(ToolAnnotations::REMOTE_READ)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

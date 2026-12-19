@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, require_missing, temporary_file};
 use crate::workspace::Workspace;
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "copy_path";
 
@@ -42,6 +42,7 @@ impl Tool for CopyPathTool {
             NAME,
             "Copy a workspace file or directory recursively. The destination must not exist.",
         )
+        .with_annotations(ToolAnnotations::CREATING)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

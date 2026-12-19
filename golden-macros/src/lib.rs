@@ -141,6 +141,14 @@ fn expand_mapping(arguments: TokenStream, item: TokenStream, method: HttpMethod)
 /// final answer — echoed as the last assistant message — instead of being fed
 /// back to the model for another round.
 ///
+/// Describe what the tool does to the world with `#[tool(read_only)]`,
+/// `#[tool(destructive)]`, `#[tool(idempotent)]` and `#[tool(open_world)]`, each
+/// accepting a bare flag or an explicit `= true` / `= false`. Providers never
+/// see these; a host reads `ToolSpec::annotations` to decide approval prompts
+/// and retries without keeping a table of tool names. Flags left out keep the
+/// conservative default (`destructive` and `open_world` true), so an
+/// unannotated tool is assumed harmful rather than harmless.
+///
 /// Parameters are derived from the function signature and exposed to the model
 /// as a JSON Schema. Extra arguments are rejected. A `String` output reaches the
 /// model verbatim; every other output is serialized to JSON. For explicit

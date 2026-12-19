@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::workspace::{Workspace, resolve};
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "read_file";
 const MAX_LINES: usize = 400;
@@ -52,6 +52,7 @@ impl Tool for ReadFileTool {
              64 KiB; when truncated is true, next_start is the first unread line and total_lines is \
              the whole file, so request the remaining ranges together instead of one per turn.",
         )
+        .with_annotations(ToolAnnotations::READ_ONLY)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

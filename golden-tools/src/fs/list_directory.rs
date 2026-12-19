@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::workspace::{Workspace, resolve};
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "list_directory";
 const MAX_ENTRIES: usize = 200;
@@ -48,6 +48,7 @@ impl Tool for ListDirectoryTool {
             NAME,
             "List files and subdirectories one level deep in the workspace.",
         )
+        .with_annotations(ToolAnnotations::READ_ONLY)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

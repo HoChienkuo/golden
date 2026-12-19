@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Output, file};
-use crate::{Tool, ToolError, ToolSpec, workspace::Workspace};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec, workspace::Workspace};
 
 const NAME: &str = "read_spreadsheet";
 
@@ -54,6 +54,7 @@ impl Tool for ReadSpreadsheetTool {
                 "Read workspace spreadsheet rows ({formats}). Resume with start_row=next_start when truncated."
             ),
         )
+        .with_annotations(ToolAnnotations::READ_ONLY)
     }
     async fn call(&self, args: Value) -> Result<String, ToolError> {
         self.workspace.run(args, read).await

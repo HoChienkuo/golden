@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::workspace::{Workspace, relative_path, resolve, walk};
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "grep";
 const MAX_RESULTS: usize = 100;
@@ -72,6 +72,7 @@ impl Tool for GrepTool {
              large files. Returns at most 100 matches or 64 KiB of text; truncated reports the cap \
              and an empty matches array means the search found nothing.",
         )
+        .with_annotations(ToolAnnotations::READ_ONLY)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

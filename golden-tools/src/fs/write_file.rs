@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, write_text};
 use crate::workspace::Workspace;
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "write_file";
 
@@ -42,6 +42,7 @@ struct Arguments {
 impl Tool for WriteFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::builtin::<Arguments>(NAME, "Write a UTF-8 file. The parent directory must exist.")
+            .with_annotations(ToolAnnotations::CREATING)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {

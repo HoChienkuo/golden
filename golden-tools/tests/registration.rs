@@ -6,6 +6,27 @@ async fn increment(value: i32) -> i32 {
     value + 1
 }
 
+/// Report a fixed label without touching any state.
+#[tool(read_only, idempotent, open_world = false)]
+async fn label() -> String {
+    "ok".to_owned()
+}
+
+#[test]
+fn tool_macros_record_annotations_and_default_to_the_worst_case() {
+    let tools = golden_tools::tool::registered_tools().unwrap();
+    let label = tools.iter().find(|tool| tool.name == "label").unwrap();
+    let declared = label.spec().annotations;
+    assert!(declared.read_only && declared.idempotent);
+    assert!(!declared.open_world);
+
+    // `increment` declares nothing, so a host must assume it can destroy state.
+    let increment = tools.iter().find(|tool| tool.name == "increment").unwrap();
+    let assumed = increment.spec().annotations;
+    assert!(assumed.destructive && assumed.open_world);
+    assert!(!assumed.read_only);
+}
+
 #[test]
 fn discovers_tool_without_agent() {
     assert!(

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::mutation::{path_for_mutation, require_missing};
 use crate::workspace::Workspace;
-use crate::{Tool, ToolError, ToolSpec};
+use crate::{Tool, ToolAnnotations, ToolError, ToolSpec};
 
 const NAME: &str = "move_path";
 
@@ -41,6 +41,7 @@ impl Tool for MovePathTool {
             NAME,
             "Move or rename a workspace file or directory. The destination must not exist.",
         )
+        .with_annotations(ToolAnnotations::MUTATING)
     }
 
     async fn call(&self, args: Value) -> Result<String, ToolError> {
