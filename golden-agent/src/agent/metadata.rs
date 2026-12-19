@@ -2,8 +2,8 @@
 
 /// The thread identifier, used as the checkpointer key.
 ///
-/// One thread = one conversation. Insert it into [`Context`] before invoking
-/// an agent that has a checkpointer.
+/// One thread = one conversation. Insert it into [`Context`](crate::agent::Context)
+/// before invoking an agent that has a checkpointer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ThreadId(pub String);
 

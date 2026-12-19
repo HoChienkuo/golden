@@ -701,10 +701,7 @@ async fn tool_failures_are_reported_to_the_model_or_abort_both_paths() {
             let agent = Agent::builder()
                 .model(model.clone())
                 .request(ChatRequest::new("mock"))
-                .config(crate::AgentConfig {
-                    abort_on_tool_error: abort,
-                    ..Default::default()
-                })
+                .abort_on_tool_error(abort)
                 .build()
                 .unwrap();
             let outcome = if streaming {

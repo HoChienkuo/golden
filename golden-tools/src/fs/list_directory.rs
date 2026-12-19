@@ -13,7 +13,8 @@ const MAX_ENTRIES: usize = 200;
 
 /// Lists one level of a directory inside a configured workspace.
 ///
-/// Register an instance with [`ToolSet::with_tool`](crate::ToolSet::with_tool).
+/// Register an instance with a `golden_agent::ToolSet`, through its `with_tool`
+/// builder method.
 pub struct ListDirectoryTool {
     workspace: Workspace,
 }

@@ -77,7 +77,12 @@ pub struct AgentConfig {
     ///
     /// `1` (the default) runs them sequentially; higher values execute
     /// independent calls concurrently while results still feed back to the
-    /// model in the order the model requested them.
+    /// model in the order the model requested them. A value of `0` behaves as
+    /// `1`.
+    ///
+    /// The default is sequential because only the *results* keep the request
+    /// order: with a higher limit the calls themselves finish in whatever order,
+    /// so two writes that depend on each other can run in reverse.
     pub max_concurrent_tool_calls: usize,
 }
 
@@ -820,9 +825,19 @@ impl AgentBuilder {
 
     /// Sets how many tool calls from one model response may run concurrently.
     ///
-    /// `1` runs them sequentially; values above one enable parallel execution.
+    /// `1` runs them sequentially; values above one enable parallel execution,
+    /// which is worth it for reads and network calls. `0` behaves as `1`. See
+    /// [`AgentConfig::max_concurrent_tool_calls`] for the ordering caveat that
+    /// keeps the default at one.
     pub fn max_concurrent_tool_calls(mut self, limit: usize) -> Self {
         self.config.max_concurrent_tool_calls = limit;
+        self
+    }
+
+    /// Sets whether a failing tool aborts the run instead of being fed back to
+    /// the model as an errored tool result.
+    pub fn abort_on_tool_error(mut self, abort: bool) -> Self {
+        self.config.abort_on_tool_error = abort;
         self
     }
 

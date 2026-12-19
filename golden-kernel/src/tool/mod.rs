@@ -201,7 +201,7 @@ pub fn parse_arguments<T: serde::de::DeserializeOwned>(
 ///
 /// Tools are normally declared with the `#[tool]` attribute macro, which
 /// registers a [`ToolDefinition`] implementing this trait. Implement it
-/// directly with [`#[async_trait]`](async_trait) to borrow state across awaits.
+/// directly with [`#[async_trait]`](crate::tool::async_trait) to borrow state across awaits.
 ///
 /// ```
 /// use golden_kernel::tool::{async_trait, Tool, ToolSpec, ToolError};
