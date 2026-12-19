@@ -39,9 +39,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             AgentEvent::Reasoning(thinking) => print!("\x1b[2m{thinking}\x1b[0m"),
             AgentEvent::Text(text) => print!("{text}"),
             AgentEvent::ToolCall(call) => println!("\n[tool] {}({})", call.name, call.arguments),
-            AgentEvent::ToolResult { call, content } => {
-                println!("[result] {} -> {content}", call.name);
-            }
+            AgentEvent::ToolResult {
+                call,
+                content,
+                is_error,
+            } => println!(
+                "[{}] {} -> {content}",
+                if is_error { "error" } else { "result" },
+                call.name
+            ),
             AgentEvent::Done => println!(),
         }
     }

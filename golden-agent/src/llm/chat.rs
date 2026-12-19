@@ -327,6 +327,18 @@ impl Message {
         )
     }
 
+    /// Whether this message reports a failed tool execution.
+    ///
+    /// Failures are recorded as an errored `tool_result` block by
+    /// [`Self::tool_error`], so callers read the flag instead of scanning the
+    /// text for an error prefix.
+    pub fn is_tool_error(&self) -> bool {
+        matches!(&self.content, Content::Parts(parts) if parts.iter().any(|part| matches!(
+            part,
+            ContentPart::ToolResult { is_error: true, .. }
+        )))
+    }
+
     /// Sets the participant name.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());

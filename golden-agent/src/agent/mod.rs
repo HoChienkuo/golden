@@ -109,6 +109,8 @@ pub enum AgentEvent {
         call: ToolCall,
         /// The tool's result.
         content: String,
+        /// Whether the call failed and was fed back instead of aborting the run.
+        is_error: bool,
     },
     /// The run finished.
     Done,
@@ -416,7 +418,11 @@ impl Agent {
                         Err(error) => (format!("Error: {error}"), false),
                     };
                     results[index] = Some((call.clone(), content.clone(), ok));
-                    yield Ok(StreamUpdate::Event(AgentEvent::ToolResult { call, content }));
+                    yield Ok(StreamUpdate::Event(AgentEvent::ToolResult {
+                        call,
+                        content,
+                        is_error: !ok,
+                    }));
                 }
 
 

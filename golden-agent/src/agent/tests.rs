@@ -146,6 +146,7 @@ async fn stream_stops_after_a_return_direct_tool() {
                 arguments: json!({ "result": 36 }).to_string(),
             },
             content: "{\"result\":36}".into(),
+            is_error: false,
         }
     );
     assert_eq!(stream.next().await.unwrap().unwrap(), AgentEvent::Done);
@@ -634,7 +635,8 @@ async fn parallel_results_stream_live_but_reach_the_model_in_call_order() {
                         stream.next().await.unwrap().unwrap(),
                         AgentEvent::ToolResult {
                             call: calls[i].clone(),
-                            content: (i + 1).to_string()
+                            content: (i + 1).to_string(),
+                            is_error: false,
                         }
                     );
                 }
@@ -712,6 +714,14 @@ async fn tool_failures_are_reported_to_the_model_or_abort_both_paths() {
                     .await
                     .map(|events| {
                         assert_eq!(events.last(), Some(&AgentEvent::Done));
+                        let failures: Vec<_> = events
+                            .iter()
+                            .filter_map(|event| match event {
+                                AgentEvent::ToolResult { is_error, .. } => Some(*is_error),
+                                _ => None,
+                            })
+                            .collect();
+                        assert_eq!(failures, vec![true], "the stream flags the failed call");
                     })
             } else {
                 agent
@@ -728,10 +738,9 @@ async fn tool_failures_are_reported_to_the_model_or_abort_both_paths() {
             } else {
                 outcome.unwrap();
                 let error = Error::from(ToolError::unknown("calculate"));
-                assert_eq!(
-                    history.last(),
-                    Some(&Message::tool_error("id", format!("Error: {error}")))
-                );
+                let last = history.last().expect("the failure was fed back");
+                assert_eq!(*last, Message::tool_error("id", format!("Error: {error}")));
+                assert!(last.is_tool_error());
             }
         }
     }

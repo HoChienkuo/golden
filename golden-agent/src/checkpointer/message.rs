@@ -167,4 +167,23 @@ mod tests {
         assert_eq!(restored.content, expected);
         assert_eq!(restored.tool_calls.len(), 1);
     }
+
+    #[test]
+    fn a_tool_failure_keeps_its_error_flag_when_stored() {
+        let failure = Message::tool_error("tool-1", "Error: boom");
+        let stored = CheckpointMessage::from_message(&failure, "thread-1", "run-1");
+
+        // The flag rides inside the serialized content, so no extra column is needed.
+        let json = serde_json::to_string(&stored.content).expect("serializable content");
+        assert!(json.contains("\"is_error\":true"), "{json}");
+
+        let restored: Content = serde_json::from_str(&json).expect("round-trips");
+        assert!(
+            Message::new(Role::Tool, restored)
+                .tool_call_id("tool-1")
+                .is_tool_error(),
+            "{json}"
+        );
+        assert!(!Message::tool("tool-1", "ok").is_tool_error());
+    }
 }
