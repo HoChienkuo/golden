@@ -10,7 +10,7 @@ use crate::workspace::{Workspace, resolve};
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "read_file";
-const MAX_LINES: usize = 200;
+const MAX_LINES: usize = 400;
 const MAX_BYTES: usize = 64 * 1024;
 /// Ceiling on the bytes scanned past the returned window to measure the file, so
 /// a read cannot turn into a full pass over a multi-gigabyte file.
@@ -48,7 +48,7 @@ impl Tool for ReadFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::builtin::<Arguments>(
             NAME,
-            "Read a range of lines from a UTF-8 file in the workspace. Returns up to 200 lines and \
+            "Read a range of lines from a UTF-8 file in the workspace. Returns up to 400 lines and \
              64 KiB; when truncated is true, next_start is the first unread line and total_lines is \
              the whole file, so request the remaining ranges together instead of one per turn.",
         )

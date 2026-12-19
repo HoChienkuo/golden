@@ -65,6 +65,22 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
         _ => None,
     };
 
+    // A `String` result is already the text the model should read, so serializing it
+    // would quote and escape it a second time.
+    let plain_text = match &function.sig.output {
+        ReturnType::Type(_, ty) if type_named(value_type(ty), "String") => {
+            Some(quote! { Ok(__golden_output) })
+        }
+        _ => None,
+    };
+    let encode_output = plain_text.unwrap_or_else(|| {
+        quote! {
+            // Serialize the result back to a JSON string.
+            #tool_root::__private::serde_json::to_string(&__golden_output)
+                .map_err(|err| #tool_root::ToolError::other(#tool_name,err))
+        }
+    });
+
     Ok(quote! {
         #function
 
@@ -105,9 +121,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> syn::Result<TokenStr
                 }
                 let __golden_output = #function_name(#(#param_names,)*).await #unwrap_result;
 
-                // Serialize the result back to a JSON string.
-                #tool_root::__private::serde_json::to_string(&__golden_output)
-                    .map_err(|err| #tool_root::ToolError::other(#tool_name,err))
+                #encode_output
             })
         }
 
@@ -274,6 +288,29 @@ fn strip_param_attributes(function: &mut ItemFn) {
         };
 
         pat_type.attrs.retain(|attr| !attr.path().is_ident("param"));
+    }
+}
+
+/// Returns the type a tool hands to the model, looking through the `Ok` arm of a
+/// `Result` signature.
+fn value_type(ty: &Type) -> &Type {
+    let Type::Path(path) = ty else {
+        return ty;
+    };
+    let Some(segment) = path
+        .path
+        .segments
+        .last()
+        .filter(|part| part.ident == "Result")
+    else {
+        return ty;
+    };
+    let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return ty;
+    };
+    match arguments.args.first() {
+        Some(syn::GenericArgument::Type(inner)) => inner,
+        _ => ty,
     }
 }
 

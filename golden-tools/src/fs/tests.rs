@@ -178,12 +178,21 @@ async fn read_file_respects_line_ranges_and_workspace_paths() {
     assert_eq!(result["total_lines"], 3);
     assert!(tool.call(json!({ "path": "../sample.txt" })).await.is_err());
 
-    fs::write(workspace.0.join("sample.txt"), "line\n".repeat(201)).unwrap();
+    // 400 lines fit in one window now, so a file that used to need two reads
+    // reports no resume point.
+    fs::write(workspace.0.join("sample.txt"), "line\n".repeat(400)).unwrap();
     let result = call(&tool, json!({ "path": "sample.txt" })).await;
-    assert_eq!(result["end_line"], 200);
+    assert_eq!(result["end_line"], 400);
+    assert_eq!(result["truncated"], false);
+    assert_eq!(result["next_start"], Value::Null);
+    assert_eq!(result["total_lines"], 400);
+
+    fs::write(workspace.0.join("sample.txt"), "line\n".repeat(401)).unwrap();
+    let result = call(&tool, json!({ "path": "sample.txt" })).await;
+    assert_eq!(result["end_line"], 400);
     assert_eq!(result["truncated"], true);
-    assert_eq!(result["next_start"], 201);
-    assert_eq!(result["total_lines"], 201);
+    assert_eq!(result["next_start"], 401);
+    assert_eq!(result["total_lines"], 401);
 
     // A range that stops short of the file still reports its length, without
     // claiming there is a window left to read.

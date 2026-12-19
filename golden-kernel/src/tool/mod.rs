@@ -140,7 +140,7 @@ pub fn parse_arguments<T: serde::de::DeserializeOwned>(
 ///     }
 ///
 ///     async fn call(&self, _args: Value) -> Result<String, ToolError> {
-///         Ok(Value::String(self.0.clone()).to_string())
+///         Ok(self.0.clone())
 ///     }
 /// }
 /// ```
@@ -150,7 +150,8 @@ pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
 
     /// Invokes the tool with the model-provided JSON arguments and returns the
-    /// JSON-encoded result.
+    /// text the model reads. Encode structured results as JSON; plain text stays
+    /// plain and is not quoted.
     async fn call(&self, args: Value) -> Result<String, ToolError>;
 }
 

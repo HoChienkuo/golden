@@ -66,6 +66,22 @@ async fn greet(name: String, suffix: Option<String>) -> String {
     format!("{name}{}", suffix.unwrap_or_default())
 }
 
+/// A fallible tool whose success value is already model-facing text.
+#[tool]
+async fn shout(word: String) -> Result<String, golden_agent::ToolError> {
+    Ok(word.to_uppercase())
+}
+
+#[tokio::test]
+async fn string_results_reach_the_model_unquoted_through_result_too() {
+    let tool = registered_tools()
+        .unwrap()
+        .into_iter()
+        .find(|tool| tool.name == "shout")
+        .unwrap();
+    assert_eq!(tool.call(json!({"word":"hi"})).await.unwrap(), "HI");
+}
+
 #[tokio::test]
 async fn required_and_optional_arguments_match_the_schema() {
     let tool = golden_agent::ToolSet::registered()
@@ -81,7 +97,8 @@ async fn required_and_optional_arguments_match_the_schema() {
         assert!(tool.call(args).await.is_err());
     }
     for args in [json!({"name":"A"}), json!({"name":"A","suffix":null})] {
-        assert_eq!(tool.call(args).await.unwrap(), r#""A""#);
+        // A String result reaches the model unquoted, unlike the numeric tools.
+        assert_eq!(tool.call(args).await.unwrap(), "A");
     }
 }
 

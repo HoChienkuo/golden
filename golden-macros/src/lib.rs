@@ -142,8 +142,9 @@ fn expand_mapping(arguments: TokenStream, item: TokenStream, method: HttpMethod)
 /// back to the model for another round.
 ///
 /// Parameters are derived from the function signature and exposed to the model
-/// as a JSON Schema. Extra arguments are rejected. Ordinary outputs are serialized
-/// to JSON. For explicit `Result<T, E>` returns, only `Ok(T)` is serialized.
+/// as a JSON Schema. Extra arguments are rejected. A `String` output reaches the
+/// model verbatim; every other output is serialized to JSON. For explicit
+/// `Result<T, E>` returns, only `Ok(T)` is encoded.
 /// Errors must convert into `Box<dyn std::error::Error + Send + Sync>`.
 /// Existing `ToolError` values propagate unchanged. Use the name `Result`
 /// in the signature so the macro can recognize fallible tools.
