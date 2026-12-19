@@ -50,6 +50,119 @@ async fn find_and_grep_skip_ignored_files() {
 }
 
 #[tokio::test]
+async fn grep_context_returns_surrounding_lines_without_repeating_them() {
+    let workspace = TestWorkspace::new();
+    fs::write(
+        workspace.0.join("main.rs"),
+        "one\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+    )
+    .unwrap();
+    let grep = GrepTool::new(&workspace.0).unwrap();
+
+    let plain = call(&grep, json!({ "pattern": "four|six" })).await;
+    let plain = plain["matches"].as_array().unwrap();
+    assert_eq!(plain.len(), 2);
+    assert!(plain[0].get("before").is_none());
+    assert!(plain[0].get("after").is_none());
+
+    let with_context = call(&grep, json!({ "pattern": "four|six", "context": 1 })).await;
+    let with_context = with_context["matches"].as_array().unwrap();
+    assert_eq!(with_context[0]["line"], 4);
+    assert_eq!(with_context[0]["text"], "four");
+    assert_eq!(with_context[0]["before"], json!(["three"]));
+    assert_eq!(with_context[0]["after"], json!(["five"]));
+    // The line before the second match was already handed back as context.
+    assert_eq!(with_context[1]["line"], 6);
+    assert_eq!(with_context[1].get("before"), None);
+    assert_eq!(with_context[1]["after"], json!(["seven"]));
+
+    fs::write(
+        workspace.0.join("many.txt"),
+        (1..=30)
+            .map(|number| format!("line {number}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let capped = call(
+        grep,
+        json!({ "pattern": "line 20", "path": "many.txt", "context": 50 }),
+    )
+    .await;
+    let capped = &capped["matches"][0];
+    assert_eq!(capped["before"].as_array().unwrap().len(), 10);
+    assert_eq!(capped["after"].as_array().unwrap().len(), 10);
+    assert_eq!(capped["before"][0], "line 10");
+    assert_eq!(capped["after"][9], "line 30");
+}
+
+#[tokio::test]
+async fn grep_distinguishes_no_matches_from_a_failed_search() {
+    let workspace = TestWorkspace::new();
+    fs::write(workspace.0.join("main.rs"), "fn main() {}\n").unwrap();
+    let result = call(
+        GrepTool::new(&workspace.0).unwrap(),
+        json!({ "pattern": "missing" }),
+    )
+    .await;
+    assert_eq!(result["matches"].as_array().unwrap().len(), 0);
+    assert_eq!(result["truncated"], false);
+    assert!(
+        result["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("No lines matched")
+    );
+}
+
+#[tokio::test]
+async fn grep_caps_results_and_text_volume_then_asks_for_a_narrower_query() {
+    let workspace = TestWorkspace::new();
+    fs::write(
+        workspace.0.join("many.txt"),
+        (1..=120)
+            .map(|number| format!("hit {number}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let grep = GrepTool::new(&workspace.0).unwrap();
+    let result = call(&grep, json!({ "pattern": "hit" })).await;
+    assert_eq!(result["matches"].as_array().unwrap().len(), 100);
+    assert_eq!(result["truncated"], true);
+    assert!(
+        result["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("More matches exist")
+    );
+
+    // Wide context lines exhaust the text budget long before the result cap.
+    fs::write(
+        workspace.0.join("wide.txt"),
+        (1..=200)
+            .map(|number| {
+                format!(
+                    "{}{}\n",
+                    if number % 10 == 0 { "hit " } else { "" },
+                    "x".repeat(400)
+                )
+            })
+            .collect::<String>(),
+    )
+    .unwrap();
+    let result = call(
+        grep,
+        json!({ "pattern": "^hit", "path": "wide.txt", "context": 10 }),
+    )
+    .await;
+    assert!(result["matches"].as_array().unwrap().len() < 100);
+    assert_eq!(result["truncated"], true);
+    assert_eq!(result["matches"][0]["clipped"], false);
+    // The first hit sits on line 10, so only nine lines can precede it.
+    assert_eq!(result["matches"][0]["before"].as_array().unwrap().len(), 9);
+    assert_eq!(result["matches"][0]["after"].as_array().unwrap().len(), 10);
+}
+
+#[tokio::test]
 async fn read_file_respects_line_ranges_and_workspace_paths() {
     let workspace = TestWorkspace::new();
     fs::write(workspace.0.join("sample.txt"), "first\r\n第二行\nthird").unwrap();
@@ -62,12 +175,106 @@ async fn read_file_respects_line_ranges_and_workspace_paths() {
     assert_eq!(result["content"], "第二行\n");
     assert_eq!(result["end_line"], 2);
     assert_eq!(result["truncated"], false);
+    assert_eq!(result["total_lines"], 3);
     assert!(tool.call(json!({ "path": "../sample.txt" })).await.is_err());
 
     fs::write(workspace.0.join("sample.txt"), "line\n".repeat(201)).unwrap();
-    let result = call(tool, json!({ "path": "sample.txt" })).await;
+    let result = call(&tool, json!({ "path": "sample.txt" })).await;
     assert_eq!(result["end_line"], 200);
     assert_eq!(result["truncated"], true);
+    assert_eq!(result["next_start"], 201);
+    assert_eq!(result["total_lines"], 201);
+
+    // A range that stops short of the file still reports its length, without
+    // claiming there is a window left to read.
+    fs::write(workspace.0.join("short.txt"), "a\nb\nc\nd\ne\n").unwrap();
+    let result = call(
+        &tool,
+        json!({ "path": "short.txt", "start_line": 2, "end_line": 3 }),
+    )
+    .await;
+    assert_eq!(result["content"], "b\nc\n");
+    assert_eq!(result["next_start"], Value::Null);
+    assert_eq!(result["total_lines"], 5);
+
+    // A window past the end returns nothing yet still measures the file.
+    let result = call(tool, json!({ "path": "short.txt", "start_line": 50 })).await;
+    assert_eq!(result["content"], "");
+    assert_eq!(result["end_line"], Value::Null);
+    assert_eq!(result["truncated"], false);
+    assert_eq!(result["total_lines"], 5);
+}
+
+#[tokio::test]
+async fn edit_file_applies_ordered_hunks_atomically() {
+    let workspace = TestWorkspace::new();
+    let root = &workspace.0;
+    let path = "notes.txt";
+    fs::write(root.join(path), "alpha\nbeta\ngamma\ndelta\n").unwrap();
+    let editor = EditFileTool::new(root).unwrap();
+
+    let result = call(
+        &editor,
+        json!({
+            "path": path,
+            "edits": [
+                { "old_text": "alpha", "new_text": "start" },
+                { "old_text": "gamma", "new_text": "" },
+                { "old_text": "beta", "new_text": "beta and delta" }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(result["replacements"], 3);
+    let edited = "start\nbeta and delta\n\ndelta\n";
+    assert_eq!(fs::read_to_string(root.join(path)).unwrap(), edited);
+
+    // A later miss fails the whole call, leaving none of the earlier hunks written.
+    let error = editor
+        .call(json!({
+            "path": path,
+            "edits": [
+                { "old_text": "start", "new_text": "begin" },
+                { "old_text": "absent", "new_text": "x" }
+            ]
+        }))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("edit 2 of 2: old_text was not found"),
+        "{error}"
+    );
+    assert_eq!(fs::read_to_string(root.join(path)).unwrap(), edited);
+
+    // An ambiguous hunk says how to resolve it, and replace_all renames in one call.
+    let error = editor
+        .call(json!({
+            "path": path,
+            "edits": [{ "old_text": "delta", "new_text": "epsilon" }]
+        }))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("old_text matches 2 times; widen it until it is unique or set replace_all"),
+        "{error}"
+    );
+    let result = call(
+        editor,
+        json!({
+            "path": path,
+            "edits": [{ "old_text": "delta", "new_text": "epsilon", "replace_all": true }]
+        }),
+    )
+    .await;
+    assert_eq!(result["replacements"], 2);
+    assert_eq!(
+        fs::read_to_string(root.join(path)).unwrap(),
+        "start\nbeta and epsilon\n\nepsilon\n"
+    );
 }
 
 #[tokio::test]
@@ -96,7 +303,10 @@ async fn workspace_mutations_preserve_existing_entries_and_require_unique_edits(
     );
     assert!(
         editor
-            .call(json!({ "path": path, "old_text": "hello", "new_text": "bye" }))
+            .call(json!({
+                "path": path,
+                "edits": [{ "old_text": "hello", "new_text": "bye" }]
+            }))
             .await
             .is_err()
     );
@@ -104,9 +314,17 @@ async fn workspace_mutations_preserve_existing_entries_and_require_unique_edits(
         fs::read_to_string(root.join(path)).unwrap(),
         "hello hello world"
     );
+    let schema = editor.spec().input_schema;
+    assert_eq!(schema["required"], json!(["path", "edits"]));
+    let edits = &schema["properties"]["edits"];
+    assert_eq!(edits["type"], "array");
+    assert_eq!(edits["minItems"], 1);
+    let edit = &schema["$defs"]["Edit"];
+    assert_eq!(edit["required"], json!(["old_text", "new_text"]));
+    assert!(edit["properties"].get("replace_all").is_some());
     call(
         editor,
-        json!({ "path": path, "old_text": "world", "new_text": "世界" }),
+        json!({ "path": path, "edits": [{ "old_text": "world", "new_text": "世界" }] }),
     )
     .await;
     call(

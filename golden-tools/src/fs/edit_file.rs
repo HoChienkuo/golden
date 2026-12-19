@@ -10,8 +10,11 @@ use crate::workspace::Workspace;
 use crate::{Tool, ToolError, ToolSpec};
 
 const NAME: &str = "edit_file";
+/// Upper bound on the replacements one call may carry, so a single oversized
+/// response cannot monopolise a mutation slot.
+const MAX_EDITS: usize = 32;
 
-/// Replaces a unique occurrence of text in an existing UTF-8 file.
+/// Applies ordered text replacements to an existing UTF-8 file.
 pub struct EditFileTool {
     workspace: Workspace,
 }
@@ -30,11 +33,21 @@ impl EditFileTool {
 struct Arguments {
     /// Workspace-relative file path.
     path: PathBuf,
+    /// Replacements to apply in order, each to the result of the previous one.
+    #[schemars(length(min = 1, max = 32))]
+    edits: Vec<Edit>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Edit {
     /// Exact text to replace, including enough context for a unique match.
-    #[schemars(length(min = 1))]
     old_text: String,
     /// Replacement text. Use an empty string to remove the match.
     new_text: String,
+    /// Replace every occurrence instead of requiring a unique match, for renames.
+    #[serde(default)]
+    replace_all: bool,
 }
 
 #[async_trait::async_trait]
@@ -42,7 +55,10 @@ impl Tool for EditFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::builtin::<Arguments>(
             NAME,
-            "Replace exactly one occurrence of text in an existing UTF-8 file.",
+            "Replace text in an existing UTF-8 file. Put every change to one file in a single call: \
+             edits apply in order and the file is rewritten only when all of them match, so a \
+             missing one leaves the file untouched. old_text must be copied verbatim from a recent \
+             read_file and must match exactly once, unless replace_all renames every occurrence.",
         )
     }
 
@@ -52,10 +68,10 @@ impl Tool for EditFileTool {
 }
 
 fn edit_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
-    if args.old_text.is_empty() {
+    if args.edits.is_empty() || args.edits.len() > MAX_EDITS {
         return Err(ToolError::invalid_arguments(
             NAME,
-            "old_text must not be empty",
+            format!("edits must contain 1 to {MAX_EDITS} replacements"),
         ));
     }
     let path = path_for_mutation(root, &args.path, NAME)?;
@@ -66,18 +82,47 @@ fn edit_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
             "path must be a regular file",
         ));
     }
+    let total = args.edits.len();
     let mut content = fs::read_to_string(&path).map_err(|err| ToolError::other(NAME, err))?;
-    let Some(start) = content.find(&args.old_text) else {
-        return Err(ToolError::execution(NAME, "old_text was not found"));
-    };
-    let end = start + args.old_text.len();
-    if content.rfind(&args.old_text) != Some(start) {
-        return Err(ToolError::execution(
-            NAME,
-            "old_text matches more than once",
-        ));
+    let mut replacements = 0_usize;
+    // Every edit is applied to the in-memory copy, so a later miss fails the whole
+    // call without having written any of the earlier ones.
+    for (index, edit) in args.edits.iter().enumerate() {
+        let position = index + 1;
+        if edit.old_text.is_empty() {
+            return Err(ToolError::invalid_arguments(
+                NAME,
+                format!("edit {position} of {total}: old_text must not be empty"),
+            ));
+        }
+        let found = content.matches(edit.old_text.as_str()).count();
+        if found == 0 {
+            return Err(ToolError::execution(
+                NAME,
+                format!(
+                    "edit {position} of {total}: old_text was not found in {}; re-read the file \
+                     before retrying, and check that whitespace and indentation match exactly",
+                    args.path.display()
+                ),
+            ));
+        }
+        if found > 1 && !edit.replace_all {
+            return Err(ToolError::execution(
+                NAME,
+                format!(
+                    "edit {position} of {total}: old_text matches {found} times; widen it until it \
+                     is unique or set replace_all"
+                ),
+            ));
+        }
+        if edit.replace_all {
+            content = content.replace(edit.old_text.as_str(), edit.new_text.as_str());
+            replacements += found;
+        } else {
+            content = content.replacen(edit.old_text.as_str(), edit.new_text.as_str(), 1);
+            replacements += 1;
+        }
     }
-    content.replace_range(start..end, &args.new_text);
     write_text(&path, &content, Some(metadata), NAME)?;
-    Ok(json!({ "path": args.path, "replacements": 1 }).to_string())
+    Ok(json!({ "path": args.path, "replacements": replacements }).to_string())
 }
