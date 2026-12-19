@@ -64,6 +64,10 @@ pub(crate) fn build_request(
         tool_choice: request
             .tool_choice
             .as_ref()
+            .or_else(|| {
+                (!request.tools.is_empty() && request.parallel_tool_calls == Some(false))
+                    .then_some(&ToolChoice::Auto)
+            })
             .filter(|choice| !request.tools.is_empty() || **choice != ToolChoice::None)
             .map(|choice| translate_tool_choice(choice, request.parallel_tool_calls)),
         stop_sequences: request.stop.clone(),
@@ -353,6 +357,26 @@ mod tests {
         let wire = request_body(&request);
         assert!(wire.get("tools").is_none());
         assert!(wire.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn only_disabling_parallel_calls_with_tools_requires_an_implicit_choice() {
+        for allow in [false, true] {
+            let request = ChatRequest::new("mock")
+                .add_message(Message::user("hi"))
+                .parallel_tool_calls(allow);
+            assert!(request_body(&request).get("tool_choice").is_none());
+            let request = request.tools([tool_spec()]);
+            let wire = request_body(&request);
+            if allow {
+                assert!(wire.get("tool_choice").is_none());
+            } else {
+                assert_eq!(wire["tool_choice"]["type"], "auto");
+                assert_eq!(wire["tool_choice"]["disable_parallel_tool_use"], true);
+            }
+            let wire = request_body(&request.tool_choice(ToolChoice::Required));
+            assert_eq!(wire["tool_choice"]["type"], "any");
+        }
     }
 
     #[test]

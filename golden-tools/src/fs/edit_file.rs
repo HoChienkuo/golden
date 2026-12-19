@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -13,6 +14,7 @@ const NAME: &str = "edit_file";
 /// Upper bound on the replacements one call may carry, so a single oversized
 /// response cannot monopolise a mutation slot.
 const MAX_EDITS: usize = 32;
+const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Applies ordered text replacements to an existing UTF-8 file.
 pub struct EditFileTool {
@@ -55,7 +57,8 @@ impl Tool for EditFileTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::builtin::<Arguments>(
             NAME,
-            "Replace text in an existing UTF-8 file. Put every change to one file in a single call: \
+            "Replace text in an existing UTF-8 file. Input and each edit result must fit in 16 MiB. \
+             Put every change to one file in a single call: \
              edits apply in order and the file is rewritten only when all of them match, so a \
              missing one leaves the file untouched. old_text must be copied verbatim from a recent \
              read_file and must match exactly once, unless replace_all renames every occurrence.",
@@ -84,7 +87,16 @@ fn edit_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
         ));
     }
     let total = args.edits.len();
-    let mut content = fs::read_to_string(&path).map_err(|err| ToolError::other(NAME, err))?;
+    let mut content = String::new();
+    fs::File::open(&path)
+        .and_then(|file| {
+            file.take(MAX_FILE_BYTES as u64 + 1)
+                .read_to_string(&mut content)
+        })
+        .map_err(|err| ToolError::other(NAME, err))?;
+    if content.len() > MAX_FILE_BYTES {
+        return Err(ToolError::execution(NAME, "input exceeds 16 MiB"));
+    }
     let mut replacements = 0_usize;
     // Every edit is applied to the in-memory copy, so a later miss fails the whole
     // call without having written any of the earlier ones.
@@ -116,13 +128,22 @@ fn edit_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
                 ),
             ));
         }
-        if edit.replace_all {
-            content = content.replace(edit.old_text.as_str(), edit.new_text.as_str());
-            replacements += found;
-        } else {
-            content = content.replacen(edit.old_text.as_str(), edit.new_text.as_str(), 1);
-            replacements += 1;
+        // Matches are non-overlapping, so the removed bytes fit in content.
+        let retained = content.len() - found * edit.old_text.len();
+        if edit
+            .new_text
+            .len()
+            .checked_mul(found)
+            .and_then(|added| retained.checked_add(added))
+            .is_none_or(|size| size > MAX_FILE_BYTES)
+        {
+            return Err(ToolError::execution(
+                NAME,
+                format!("edit {position} of {total}: result exceeds 16 MiB"),
+            ));
         }
+        content = content.replace(edit.old_text.as_str(), edit.new_text.as_str());
+        replacements += found;
     }
     write_text(&path, &content, Some(metadata), NAME)?;
     Ok(json!({ "path": args.path, "replacements": replacements }).to_string())

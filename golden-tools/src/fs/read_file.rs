@@ -123,8 +123,15 @@ fn read_file(root: &Path, args: Arguments) -> Result<String, ToolError> {
                 ));
             }
             truncated = true;
-            // The line was read past its end but never returned, so it stays the
-            // resume point and out of the consumed count.
+            // The tail scan counts a partial line only if it has bytes left.
+            if buffer.ends_with(b"\n")
+                || reader
+                    .fill_buf()
+                    .map_err(|err| ToolError::other(NAME, err))?
+                    .is_empty()
+            {
+                consumed += 1;
+            }
             next_start = Some(number);
             break;
         }

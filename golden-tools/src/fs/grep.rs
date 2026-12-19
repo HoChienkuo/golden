@@ -151,10 +151,10 @@ fn grep(root: &Path, args: Arguments) -> Result<String, ToolError> {
             text_bytes += item.text.len()
                 + item.before.iter().map(String::len).sum::<usize>()
                 + item.after.iter().map(String::len).sum::<usize>();
-            matches.push(item);
             if text_bytes > MAX_TEXT_BYTES {
                 return Ok(finish(matches, skipped_files, true));
             }
+            matches.push(item);
         }
     }
     Ok(finish(matches, skipped_files, false))

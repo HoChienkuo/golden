@@ -206,6 +206,21 @@ async fn grep_caps_results_and_text_volume_then_asks_for_a_narrower_query() {
     )
     .await;
     assert!(result["matches"].as_array().unwrap().len() < 100);
+    let bytes: usize = result["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let context_bytes: usize = ["before", "after"]
+                .iter()
+                .filter_map(|key| item[*key].as_array())
+                .flatten()
+                .map(|line| line.as_str().unwrap().len())
+                .sum();
+            item["text"].as_str().unwrap().len() + context_bytes
+        })
+        .sum();
+    assert!(bytes <= 64 * 1024);
     assert_eq!(result["truncated"], true);
     assert_eq!(result["matches"][0]["clipped"], false);
     // The first hit sits on line 10, so only nine lines can precede it.
@@ -263,6 +278,51 @@ async fn read_file_respects_line_ranges_and_workspace_paths() {
     assert_eq!(result["end_line"], Value::Null);
     assert_eq!(result["truncated"], false);
     assert_eq!(result["total_lines"], 5);
+}
+
+#[tokio::test]
+async fn oversized_line_counts_once_even_at_the_read_boundary() {
+    let workspace = TestWorkspace::new();
+    let tool = ReadFileTool::new(&workspace.0).unwrap();
+    for (suffix, total) in [("\nlast", 3), ("x", 2), ("xx\nlast", 3)] {
+        let text = format!("first\n{}{suffix}", "a".repeat(64 * 1024));
+        fs::write(workspace.0.join("long.txt"), text).unwrap();
+        let result = call(&tool, json!({"path": "long.txt"})).await;
+        assert_eq!(result["next_start"], 2);
+        assert_eq!(result["total_lines"], total);
+    }
+}
+
+#[tokio::test]
+async fn edit_file_checks_input_and_intermediate_sizes_before_writing() {
+    let workspace = TestWorkspace::new();
+    let editor = EditFileTool::new(&workspace.0).unwrap();
+    let path = workspace.0.join("large.txt");
+    fs::write(&path, "start").unwrap();
+    let error = editor
+        .call(json!({
+            "path": "large.txt",
+            "edits": [
+                {"old_text": "start", "new_text": "a".repeat(4097)},
+                {"old_text": "a", "new_text": "b".repeat(4096), "replace_all": true}
+            ]
+        }))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("edit 2 of 2: result exceeds"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "start");
+
+    let size = 16 * 1024 * 1024 + 1;
+    fs::File::create(&path).unwrap().set_len(size).unwrap();
+    let error = editor
+        .call(json!({
+            "path": "large.txt",
+            "edits": [{"old_text": "x", "new_text": "y"}]
+        }))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("input exceeds"));
+    assert_eq!(fs::metadata(path).unwrap().len(), size);
 }
 
 #[tokio::test]
