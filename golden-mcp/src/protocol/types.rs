@@ -950,17 +950,6 @@ mod tests {
         assert_eq!(round_tripped["_meta"]["progressToken"], "p-1");
     }
 
-    #[test]
-    fn absent_result_type_is_read_as_complete() {
-        // A server implementing an earlier version omits `resultType`.
-        let result: CallToolResult = serde_json::from_value(json!({
-            "content": [{ "type": "text", "text": "sunny" }]
-        }))
-        .unwrap();
-        assert_eq!(result.result_type, ResultType::complete());
-        assert!(!result.fields.is_error);
-    }
-
     /// Results flatten through serde's internal content type, where an untagged
     /// unit variant would lose its name and degrade to `null`.
     #[test]
@@ -1140,6 +1129,7 @@ mod tests {
 
         let call = json!({ "content": [{ "type": "text", "text": "ok" }] });
         let parsed: CallToolResult = serde_json::from_value(call).unwrap();
+        assert_eq!(parsed.result_type, ResultType::complete());
         assert!(!parsed.fields.is_error);
         assert_eq!(parsed.fields.content[0].as_text(), Some("ok"));
     }

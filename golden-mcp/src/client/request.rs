@@ -850,19 +850,6 @@ mod integration {
     }
 
     #[tokio::test]
-    async fn discover_returns_the_server_capabilities() {
-        let (client, handle) = connected(Server::new(vec![Arc::new(Echo)]).unwrap());
-        let result = client.discover().await.unwrap();
-        assert!(result.fields.capabilities.tools.is_some());
-        assert_eq!(
-            result.fields.supported_versions,
-            vec![crate::protocol::PROTOCOL_VERSION]
-        );
-        drop(client);
-        handle.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
     async fn tools_follows_the_cursor_across_pages() {
         let server = Server::new(vec![
             Arc::new(Named("alpha")) as Arc<dyn Tool>,
@@ -994,9 +981,8 @@ mod integration {
     #[tokio::test]
     async fn auto_mode_resolves_stateless_against_our_server() {
         let (client, handle) = connected(Server::new(vec![Arc::new(Echo)]).unwrap());
-        // The default probe succeeds, so no handshake is needed and the native
-        // version is what the server advertises.
         let result = client.discover().await.unwrap();
+        assert!(result.fields.capabilities.tools.is_some());
         assert_eq!(
             result.fields.supported_versions,
             vec![crate::protocol::PROTOCOL_VERSION]
