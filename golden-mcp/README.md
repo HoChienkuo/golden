@@ -19,7 +19,8 @@ MCP SDK dependency.
 - **Client** — Spawn an MCP server as a child process, list its tools, and call
   them. Each remote tool implements the kernel `Tool` contract, so it plugs
   straight into `golden-agent`'s `ToolSet` with no adapter code. Requests time
-  out and are cancelled automatically.
+  out and are cancelled automatically, and a mid-call request for user input is
+  fulfilled through an `ElicitationHandler`.
 - **Streamable HTTP** — Both ends also speak the `2026-07-28` Streamable HTTP
   transport (opt-in): the server mounts a POST-only endpoint that merges into any
   axum router, and the client consumes a remote HTTP endpoint. SSE is handled by
@@ -201,11 +202,22 @@ only `2026-07-28` (the stateless revision has no handshake), while the HTTP
 `400 unsupported_version`; legacy interoperability on the server side is
 stdio-only.
 
+The client fulfills the multi round-trip `input_required` flow: install an
+`ElicitationHandler` with `Client::with_elicitation`, and a call that answers
+`resultType: "input_required"` is answered and retried, echoing the server's
+opaque `requestState` verbatim under a fresh request id. Installing a handler is
+also what declares the elicitation capability, so a server may only ask once one
+is present; without it, real input requests are a protocol error, while load
+shedding (state but no requests) is still retried. Attempts are capped locally
+(`Error::TooManyRoundTrips`).
+
 Not yet implemented:
 
 - [ ] `x-mcp-header` / `Mcp-Param-*` mirroring and invalid-tool rejection
 - [ ] Subscriptions (`subscriptions/listen`) and change notifications
-- [ ] Multi round-trip `input_required` (elicitation) flows
+- [ ] Server-side production of `input_required`: the kernel tool contract is
+      one-shot (`call(args) -> Result<String, ToolError>`), so a tool cannot pause
+      mid-execution to ask for input. Only the client half of the flow exists.
 - [ ] Resources, prompts, and completions
 
 Roots, sampling, and logging are deprecated by the specification (SEP-2577) and

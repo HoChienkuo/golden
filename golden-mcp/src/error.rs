@@ -79,6 +79,17 @@ pub enum Error {
         kind: &'static str,
     },
 
+    /// A multi round-trip flow kept asking for input past the local limit.
+    ///
+    /// The peer may re-ask indefinitely, so the client caps how many attempts
+    /// one call makes. This is a local decision, not a JSON-RPC error: the
+    /// specification assigns no code to it.
+    #[error("gave up after {limit} round trips still requesting input")]
+    TooManyRoundTrips {
+        /// How many attempts were made before giving up.
+        limit: usize,
+    },
+
     /// A tool could not be resolved or executed.
     #[error("{0}")]
     Tool(#[from] ToolError),

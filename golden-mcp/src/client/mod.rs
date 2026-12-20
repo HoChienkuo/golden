@@ -13,9 +13,15 @@
 //! handshake when the server does not know that method.
 //! [`Mode`](crate::client::Mode) pins one revision instead of probing.
 //!
-//! Only discovery/handshake, `tools/list` and `tools/call` are issued. Server
-//! notifications are not consumed yet, and an `input_required` result is
-//! reported as an error rather than fulfilled.
+//! A call that answers `input_required` is fulfilled through an
+//! [`ElicitationHandler`](crate::client::ElicitationHandler) installed with
+//! [`Client::with_elicitation`](crate::client::Client::with_elicitation): the
+//! client gathers the answers and retries the call, echoing the server's opaque
+//! state. Without a handler no elicitation capability is declared, and a server
+//! that asks anyway is a protocol error.
+//!
+//! Only discovery/handshake, `tools/list` and `tools/call` are issued; server
+//! notifications are not consumed yet.
 //!
 //! ```ignore
 //! use golden_mcp::client::StdioClient;
@@ -32,6 +38,7 @@
 //! # }
 //! ```
 
+mod elicitation;
 mod exchange;
 /// The Streamable HTTP client transport, when `http-client` is enabled.
 #[cfg(feature = "http-client")]
@@ -40,6 +47,7 @@ mod remote_tool;
 mod request;
 mod stdio;
 
+pub use elicitation::ElicitationHandler;
 pub use remote_tool::RemoteTool;
 pub use request::{Client, Mode};
 pub use stdio::StdioClient;

@@ -11,6 +11,11 @@
 //! then sends bare parameters. After resolution, each method shapes its params
 //! and reads results accordingly.
 //!
+//! A call may answer `input_required` instead of a result. With an
+//! [`ElicitationHandler`] installed the client gathers the answers and retries,
+//! echoing the server's opaque state verbatim; each attempt is its own request
+//! with its own id, so the flow stays stateless.
+//!
 //! Server notifications are not consumed yet; subscription handling is future
 //! work.
 
@@ -23,6 +28,7 @@ use tokio::io::AsyncRead;
 use tokio::sync::OnceCell;
 
 use super::RemoteTool;
+use super::elicitation::ElicitationHandler;
 use super::exchange::{Exchange, StdioExchange};
 use crate::Error;
 use crate::protocol::jsonrpc::{INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND};
@@ -30,15 +36,25 @@ use crate::protocol::legacy::{
     InitializeParams, InitializeResult, LEGACY_PROTOCOL_VERSION, METHOD_INITIALIZE,
     initialized_notification,
 };
+use crate::protocol::mrtr::{
+    InputRequest, InputRequests, InputRequiredResult, InputResponse, InputResponseFields,
+    InputResponses,
+};
 use crate::protocol::types::{
-    CacheHint, CallToolParams, CallToolResult, DiscoverResult, Implementation, ListToolsResult,
-    METHOD_CALL_TOOL, METHOD_DISCOVER, METHOD_LIST_TOOLS, PROTOCOL_VERSION, PaginatedParams,
-    RequestMeta, RequestParams, ResultMeta, ResultType,
+    CacheHint, CallToolParams, CallToolResult, DiscoverResult, ElicitationCapability,
+    Implementation, ListToolsResult, METHOD_CALL_TOOL, METHOD_DISCOVER, METHOD_LIST_TOOLS,
+    PROTOCOL_VERSION, PaginatedParams, RequestMeta, RequestParams, ResultMeta, ResultType,
 };
 use crate::transport::Connection;
 
 /// How long a request waits for its response unless [`Client::with_timeout`] says otherwise.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How many attempts one call makes before giving up on `input_required`.
+///
+/// A server may re-ask indefinitely, so the bound is local policy rather than
+/// anything the specification fixes.
+const MAX_INPUT_ROUNDS: usize = 8;
 
 /// Which protocol dialect the client should speak.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,6 +90,7 @@ pub struct Client {
     timeout: Duration,
     info: Implementation,
     mode: Mode,
+    elicitation: Option<Arc<dyn ElicitationHandler>>,
     resolved: OnceCell<Resolved>,
 }
 
@@ -95,6 +112,7 @@ impl Client {
             timeout: DEFAULT_TIMEOUT,
             info: Implementation::new("golden-mcp", env!("CARGO_PKG_VERSION")),
             mode: Mode::Auto,
+            elicitation: None,
             resolved: OnceCell::new(),
         }
     }
@@ -114,6 +132,17 @@ impl Client {
     /// Pins the protocol dialect, skipping [`Mode::Auto`] probing.
     pub fn with_mode(mut self, mode: Mode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Answers the input a server requests mid-call through `handler`.
+    ///
+    /// Installing a handler declares the elicitation capability in every
+    /// request's `_meta`, which is what permits a server to ask. Without one,
+    /// an `input_required` result carrying real requests is a protocol error;
+    /// load shedding (state but no requests) is still retried.
+    pub fn with_elicitation(mut self, handler: Arc<dyn ElicitationHandler>) -> Self {
+        self.elicitation = Some(handler);
         self
     }
 
@@ -181,8 +210,12 @@ impl Client {
     ///
     /// Transport and protocol failures are [`Error`]; a tool that failed while
     /// running comes back as `Ok` with `is_error` set, so the caller decides how
-    /// to surface it. The multi round-trip `input_required` flow is not fulfilled
-    /// here yet and is reported as an error.
+    /// to surface it.
+    ///
+    /// An `input_required` answer is fulfilled through the handler installed by
+    /// [`Client::with_elicitation`] and the call retried, up to a local bound of
+    /// attempts ([`Error::TooManyRoundTrips`]). The legacy revision has no such
+    /// flow, so there it stays an error.
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<CallToolResult, Error> {
         let arguments = match arguments {
             Value::Object(map) => Some(map),
@@ -195,24 +228,55 @@ impl Client {
                 });
             }
         };
-        let legacy = self.resolved().await?.legacy;
-        let params = if legacy {
+        if self.resolved().await?.legacy {
             let mut map = Map::new();
             map.insert("name".to_owned(), Value::String(name.to_owned()));
             if let Some(arguments) = arguments {
                 map.insert("arguments".to_owned(), Value::Object(arguments));
             }
-            map
-        } else {
-            let mut params = match arguments {
-                Some(map) => CallToolParams::new(name, map),
+            let value = self.send_request(METHOD_CALL_TOOL, map).await?;
+            return decode_call_result(value);
+        }
+
+        // Each attempt is a fresh request: the exchange allocates a new id, which
+        // is what the specification requires of a retry. Only the answers and the
+        // server's opaque state carry over, and only into the next attempt.
+        let mut retry = InputResponseFields::default();
+        for _ in 0..MAX_INPUT_ROUNDS {
+            let mut params = match &arguments {
+                Some(map) => CallToolParams::new(name, map.clone()),
                 None => CallToolParams::without_arguments(name),
             };
             params.meta = self.meta();
-            to_map(params)?
-        };
-        let value = self.send_request(METHOD_CALL_TOOL, params).await?;
-        decode_call_result(value)
+            params.retry = retry.clone();
+            let value = self.send_request(METHOD_CALL_TOOL, to_map(params)?).await?;
+            match classify_result(&value)? {
+                ResultType::Complete(_) => return Ok(serde_json::from_value(value)?),
+                ResultType::Other(name) => return Err(unrecognized_result_type(name)),
+                ResultType::InputRequired(_) => {
+                    let required: InputRequiredResult = serde_json::from_value(value)?;
+                    let responses = match &required.input_requests {
+                        Some(requests) => {
+                            let handler = self
+                                .elicitation
+                                .as_ref()
+                                .ok_or_else(no_elicitation_handler)?;
+                            Some(fulfill(handler.as_ref(), requests).await?)
+                        }
+                        // Load shedding: the server asks for nothing, only that
+                        // the call be retried later carrying its state.
+                        None => None,
+                    };
+                    retry = InputResponseFields {
+                        input_responses: responses,
+                        request_state: required.request_state,
+                    };
+                }
+            }
+        }
+        Err(Error::TooManyRoundTrips {
+            limit: MAX_INPUT_ROUNDS,
+        })
     }
 
     /// Resolves the dialect once, caching the outcome for later calls.
@@ -298,9 +362,42 @@ impl Client {
     }
 
     /// The request `_meta` declaring this client's version and identity.
+    ///
+    /// Capabilities are declared per request in this revision, so elicitation
+    /// appears only once a handler can actually answer it.
     fn meta(&self) -> RequestMeta {
-        RequestMeta::new().with_client_info(self.info.clone())
+        let mut meta = RequestMeta::new().with_client_info(self.info.clone());
+        if self.elicitation.is_some() {
+            meta.client_capabilities.elicitation = Some(ElicitationCapability {
+                form: Some(Map::new()),
+                url: Some(Map::new()),
+            });
+        }
+        meta
     }
+}
+
+/// Answers every request the server asked for, keyed by its own identifiers.
+async fn fulfill(
+    handler: &dyn ElicitationHandler,
+    requests: &InputRequests,
+) -> Result<InputResponses, Error> {
+    let mut responses = InputResponses::new();
+    for (key, request) in requests {
+        let response = match request {
+            InputRequest::Elicit { params } => InputResponse::Elicit(handler.elicit(params).await?),
+            // Roots and sampling were deprecated; anything else is unfulfillable.
+            InputRequest::Other(_) => {
+                return Err(Error::Protocol {
+                    code: INVALID_REQUEST,
+                    message: "server requested an input kind this client cannot fulfill".to_owned(),
+                    data: None,
+                });
+            }
+        };
+        responses.insert(key.clone(), response);
+    }
+    Ok(responses)
 }
 
 /// Serializes parameters into the object `Request::params` expects.
@@ -309,27 +406,41 @@ fn to_map<T: Serialize>(params: T) -> Result<Map<String, Value>, Error> {
     Ok(value.as_object().cloned().unwrap_or_default())
 }
 
-/// Reads a call response, rejecting result types this client cannot honor.
+/// Reads a result's discriminator; an absent `resultType` means `complete`.
+fn classify_result(value: &Value) -> Result<ResultType, Error> {
+    match value.get("resultType") {
+        Some(found) => Ok(serde_json::from_value::<ResultType>(found.clone())?),
+        None => Ok(ResultType::complete()),
+    }
+}
+
+/// The failure for a server asking for input nobody can gather.
+fn no_elicitation_handler() -> Error {
+    Error::Protocol {
+        code: INVALID_REQUEST,
+        message: "server requested input; this client has no elicitation handler".to_owned(),
+        data: None,
+    }
+}
+
+/// The failure for a result type this crate does not know, which must be invalid.
+fn unrecognized_result_type(name: String) -> Error {
+    Error::Protocol {
+        code: INVALID_REQUEST,
+        message: format!("unrecognized resultType: {name}"),
+        data: None,
+    }
+}
+
+/// Reads a single-shot call response, as the legacy revision requires.
 ///
-/// An unrecognized `resultType` must be treated as invalid; `input_required`
-/// needs an elicitation handler this client does not have yet.
+/// The multi round-trip flow does not exist in `2025-06-18`, so an
+/// `input_required` answer there cannot be fulfilled and is reported instead.
 fn decode_call_result(value: Value) -> Result<CallToolResult, Error> {
-    let result_type = match value.get("resultType") {
-        Some(found) => serde_json::from_value::<ResultType>(found.clone())?,
-        None => ResultType::complete(),
-    };
-    match result_type {
+    match classify_result(&value)? {
         ResultType::Complete(_) => Ok(serde_json::from_value(value)?),
-        ResultType::InputRequired(_) => Err(Error::Protocol {
-            code: INVALID_REQUEST,
-            message: "server requested input; this client has no elicitation handler".to_owned(),
-            data: None,
-        }),
-        ResultType::Other(name) => Err(Error::Protocol {
-            code: INVALID_REQUEST,
-            message: format!("unrecognized resultType: {name}"),
-            data: None,
-        }),
+        ResultType::InputRequired(_) => Err(no_elicitation_handler()),
+        ResultType::Other(name) => Err(unrecognized_result_type(name)),
     }
 }
 
@@ -909,6 +1020,488 @@ mod legacy_peer {
         ));
         // Only an unknown method may trigger the handshake; nothing else was sent.
         assert_eq!(methods(&seen), vec![METHOD_DISCOVER]);
+        drop(client);
+        handle.await.unwrap();
+    }
+}
+
+/// Multi round-trip tests against a hand-written `2026-07-28` peer that asks for
+/// input before finishing a call.
+///
+/// This crate's own server cannot produce `input_required` yet (the kernel tool
+/// contract is one-shot), so the peer below is written independently to prove the
+/// client honors the flow as specified rather than as we happen to implement it.
+#[cfg(test)]
+mod mrtr_peer {
+    use super::*;
+    use crate::async_trait;
+    use crate::protocol::jsonrpc::{Message, Response};
+    use crate::protocol::mrtr::{ElicitAction, ElicitParams, ElicitResult};
+    use crate::protocol::types::{META_CLIENT_CAPABILITIES, ServerCapabilities, ToolsCapability};
+    use crate::transport::{Frame, Role};
+    use serde_json::json;
+    use std::sync::Mutex;
+    use tokio::io::{duplex, split};
+    use tokio::task::JoinHandle;
+
+    /// Everything the peer received, in arrival order, as raw JSON.
+    type Seen = Arc<Mutex<Vec<Value>>>;
+
+    /// Which elicitation mode the peer asks in.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ask {
+        Form,
+        Url,
+    }
+
+    /// How the peer behaves, so one implementation covers every branch of the
+    /// client's retry loop.
+    #[derive(Clone, Copy)]
+    struct Peer {
+        /// How many calls answer `input_required` before one completes.
+        rounds: usize,
+        /// Whether the deferred answers carry `inputRequests` or only state.
+        shedding: bool,
+        /// The elicitation mode requested when not shedding.
+        ask: Ask,
+        /// The opaque state handed out, if any.
+        state: Option<&'static str>,
+        /// An input kind this crate does not model, instead of elicitation.
+        unmodeled: bool,
+    }
+
+    impl Default for Peer {
+        fn default() -> Self {
+            Self {
+                rounds: 1,
+                shedding: false,
+                ask: Ask::Form,
+                state: Some("opaque-blob"),
+                unmodeled: false,
+            }
+        }
+    }
+
+    /// Records a message so tests can inspect the exact wire shape sent.
+    fn record<T: Serialize>(seen: &Seen, message: &T) {
+        seen.lock()
+            .unwrap()
+            .push(serde_json::to_value(message).unwrap());
+    }
+
+    /// The result the peer answers a call with on attempt `call` (1-based).
+    fn answer(peer: Peer, call: usize) -> Value {
+        if call > peer.rounds {
+            return serde_json::to_value(CallToolResult::text("done")).unwrap();
+        }
+        let state = peer.state.map(str::to_owned);
+        if peer.shedding {
+            return serde_json::to_value(InputRequiredResult::shedding(
+                peer.state.expect("shedding carries state"),
+            ))
+            .unwrap();
+        }
+        let mut requests = InputRequests::new();
+        let request = if peer.unmodeled {
+            InputRequest::Other(json!({
+                "method": "sampling/createMessage",
+                "params": { "maxTokens": 16 }
+            }))
+        } else {
+            let params = match peer.ask {
+                Ask::Form => ElicitParams::form(
+                    "Which city?",
+                    json!({ "type": "object", "properties": { "city": { "type": "string" } } }),
+                ),
+                Ask::Url => ElicitParams::url("Sign in", "https://example.com/login"),
+            };
+            InputRequest::Elicit { params }
+        };
+        requests.insert(format!("ask-{call}"), request);
+        serde_json::to_value(InputRequiredResult::new(requests, state)).unwrap()
+    }
+
+    /// A stateless peer: real discovery, then a call that defers `rounds` times.
+    async fn run_peer<R>(mut connection: Connection<R>, seen: Seen, peer: Peer)
+    where
+        R: AsyncRead + Unpin,
+    {
+        let mut calls = 0;
+        while let Some(frame) = connection.recv().await {
+            let Frame::Message(Message::Request(request)) = frame else {
+                continue;
+            };
+            record(&seen, &request);
+            let id = request.id.clone();
+            let result = match request.method.as_str() {
+                METHOD_DISCOVER => serde_json::to_value(DiscoverResult::new(
+                    vec![PROTOCOL_VERSION.to_owned()],
+                    ServerCapabilities {
+                        tools: Some(ToolsCapability { list_changed: None }),
+                        ..ServerCapabilities::default()
+                    },
+                    CacheHint::no_cache(),
+                ))
+                .unwrap(),
+                METHOD_CALL_TOOL => {
+                    calls += 1;
+                    answer(peer, calls)
+                }
+                other => panic!("unexpected method on the MRTR peer: {other}"),
+            };
+            connection
+                .send(Message::Response(Response::result(id, result)))
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Connects a client to the hand-rolled peer over a duplex pair.
+    fn peered(
+        peer: Peer,
+        configure: impl FnOnce(Client) -> Client,
+    ) -> (Arc<Client>, JoinHandle<()>, Seen) {
+        let (a, b) = duplex(64 * 1024);
+        let (ar, aw) = split(a);
+        let (br, bw) = split(b);
+        let client = Arc::new(configure(Client::new(Connection::client(ar, aw))));
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let handle = tokio::spawn(run_peer(
+            Connection::new(br, bw, Role::Server),
+            Arc::clone(&seen),
+            peer,
+        ));
+        (client, handle, seen)
+    }
+
+    /// Answers every elicitation with the same submitted city.
+    struct City(&'static str);
+
+    #[async_trait]
+    impl ElicitationHandler for City {
+        async fn elicit(&self, _params: &ElicitParams) -> Result<ElicitResult, Error> {
+            let mut content = Map::new();
+            content.insert("city".to_owned(), json!(self.0));
+            Ok(ElicitResult::accept(content))
+        }
+    }
+
+    /// Records what it was asked and declines.
+    struct Decline(Arc<Mutex<Vec<ElicitParams>>>);
+
+    #[async_trait]
+    impl ElicitationHandler for Decline {
+        async fn elicit(&self, params: &ElicitParams) -> Result<ElicitResult, Error> {
+            self.0.lock().unwrap().push(params.clone());
+            Ok(ElicitResult::decline())
+        }
+    }
+
+    /// The `tools/call` requests the peer saw, in order.
+    fn calls(seen: &Seen) -> Vec<Value> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["method"] == METHOD_CALL_TOOL)
+            .cloned()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_fulfilled_form_completes_the_call() {
+        let (client, handle, seen) = peered(Peer::default(), |c| {
+            c.with_elicitation(Arc::new(City("Paris")))
+        });
+        let result = client.call_tool("book_flight", json!({})).await.unwrap();
+        assert!(!result.fields.is_error);
+        assert_eq!(result.fields.content[0].as_text(), Some("done"));
+
+        let attempts = calls(&seen);
+        assert_eq!(attempts.len(), 2);
+        // The first attempt carries neither retry field.
+        assert!(attempts[0]["params"].get("inputResponses").is_none());
+        assert!(attempts[0]["params"].get("requestState").is_none());
+        // The retry echoes the state verbatim and answers under the server's key.
+        assert_eq!(attempts[1]["params"]["requestState"], "opaque-blob");
+        assert_eq!(
+            attempts[1]["params"]["inputResponses"]["ask-1"]["action"],
+            "accept"
+        );
+        assert_eq!(
+            attempts[1]["params"]["inputResponses"]["ask-1"]["content"]["city"],
+            "Paris"
+        );
+        // A retry must use a different id, and the arguments are repeated.
+        assert_ne!(attempts[0]["id"], attempts[1]["id"]);
+        assert_eq!(attempts[0]["params"]["name"], "book_flight");
+        assert_eq!(attempts[1]["params"]["name"], "book_flight");
+
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn each_round_carries_only_that_round_s_answers() {
+        let peer = Peer {
+            rounds: 3,
+            ..Peer::default()
+        };
+        let (client, handle, seen) = peered(peer, |c| c.with_elicitation(Arc::new(City("Rome"))));
+        client.call_tool("book_flight", json!({})).await.unwrap();
+
+        let attempts = calls(&seen);
+        assert_eq!(attempts.len(), 4);
+        for (index, attempt) in attempts.iter().enumerate() {
+            if index == 0 {
+                assert!(attempt["params"]["inputResponses"].is_null());
+                continue;
+            }
+            // Round N answers ask-N only; earlier keys must not accumulate.
+            let answers = attempt["params"]["inputResponses"].as_object().unwrap();
+            assert_eq!(answers.len(), 1);
+            assert!(answers.contains_key(&format!("ask-{index}")));
+        }
+        let ids: Vec<_> = attempts.iter().map(|entry| entry["id"].clone()).collect();
+        for (index, id) in ids.iter().enumerate() {
+            assert!(!ids[..index].contains(id), "retry ids must be fresh");
+        }
+
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn url_mode_is_offered_to_the_handler() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let peer = Peer {
+            ask: Ask::Url,
+            ..Peer::default()
+        };
+        let (client, handle, seen) = peered(peer, |c| {
+            c.with_elicitation(Arc::new(Decline(Arc::clone(&asked))))
+        });
+        client.call_tool("book_flight", json!({})).await.unwrap();
+
+        let params = asked.lock().unwrap().clone();
+        assert_eq!(params.len(), 1);
+        assert!(matches!(&params[0], ElicitParams::Url { url, .. }
+            if url == "https://example.com/login"));
+        let attempts = calls(&seen);
+        assert_eq!(
+            attempts[1]["params"]["inputResponses"]["ask-1"]["action"],
+            "decline"
+        );
+        assert!(
+            attempts[1]["params"]["inputResponses"]["ask-1"]
+                .get("content")
+                .is_none()
+        );
+
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn load_shedding_retries_without_a_handler() {
+        let peer = Peer {
+            rounds: 2,
+            shedding: true,
+            state: Some("later"),
+            ..Peer::default()
+        };
+        let (client, handle, seen) = peered(peer, |c| c);
+        let result = client.call_tool("book_flight", json!({})).await.unwrap();
+        assert_eq!(result.fields.content[0].as_text(), Some("done"));
+
+        let attempts = calls(&seen);
+        assert_eq!(attempts.len(), 3);
+        for attempt in &attempts[1..] {
+            assert_eq!(attempt["params"]["requestState"], "later");
+            assert!(attempt["params"].get("inputResponses").is_none());
+        }
+
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn absent_state_is_not_invented_on_the_retry() {
+        let peer = Peer {
+            state: None,
+            ..Peer::default()
+        };
+        let (client, handle, seen) = peered(peer, |c| c.with_elicitation(Arc::new(City("Oslo"))));
+        client.call_tool("book_flight", json!({})).await.unwrap();
+        let attempts = calls(&seen);
+        assert!(attempts[1]["params"].get("requestState").is_none());
+        assert_eq!(
+            attempts[1]["params"]["inputResponses"]["ask-1"]["action"],
+            "accept"
+        );
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn real_requests_without_a_handler_are_an_error() {
+        let (client, handle, seen) = peered(Peer::default(), |c| c);
+        let error = client
+            .call_tool("book_flight", json!({}))
+            .await
+            .expect_err("no handler can gather the input");
+        assert!(matches!(error, Error::Protocol { .. }));
+        assert!(error.to_string().contains("elicitation"));
+        // Nothing is retried: the client cannot answer, so it stops at once.
+        assert_eq!(calls(&seen).len(), 1);
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unfulfillable_input_kind_is_an_error() {
+        let peer = Peer {
+            unmodeled: true,
+            ..Peer::default()
+        };
+        let (client, handle, _seen) = peered(peer, |c| c.with_elicitation(Arc::new(City("Bern"))));
+        let error = client
+            .call_tool("book_flight", json!({}))
+            .await
+            .expect_err("sampling cannot be fulfilled");
+        assert!(error.to_string().contains("cannot fulfill"));
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn endless_asking_hits_the_local_round_trip_bound() {
+        let peer = Peer {
+            rounds: usize::MAX,
+            ..Peer::default()
+        };
+        let (client, handle, seen) = peered(peer, |c| c.with_elicitation(Arc::new(City("Lima"))));
+        let error = client
+            .call_tool("book_flight", json!({}))
+            .await
+            .expect_err("the peer never finishes");
+        match error {
+            Error::TooManyRoundTrips { limit } => assert_eq!(limit, MAX_INPUT_ROUNDS),
+            other => panic!("expected TooManyRoundTrips, got {other:?}"),
+        }
+        assert_eq!(calls(&seen).len(), MAX_INPUT_ROUNDS);
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_capability_is_declared_only_with_a_handler() {
+        let (client, handle, seen) = peered(Peer::default(), |c| {
+            c.with_elicitation(Arc::new(City("Cairo")))
+        });
+        client.call_tool("book_flight", json!({})).await.unwrap();
+        for entry in seen.lock().unwrap().iter() {
+            let capabilities = &entry["params"]["_meta"][META_CLIENT_CAPABILITIES];
+            assert!(capabilities["elicitation"].is_object(), "{entry}");
+            assert!(capabilities["elicitation"]["form"].is_object());
+            assert!(capabilities["elicitation"]["url"].is_object());
+        }
+        drop(client);
+        handle.await.unwrap();
+
+        let peer = Peer {
+            shedding: true,
+            state: Some("later"),
+            ..Peer::default()
+        };
+        let (client, handle, seen) = peered(peer, |c| c);
+        client.call_tool("book_flight", json!({})).await.unwrap();
+        for entry in seen.lock().unwrap().iter() {
+            let capabilities = &entry["params"]["_meta"][META_CLIENT_CAPABILITIES];
+            assert!(capabilities.get("elicitation").is_none(), "{entry}");
+        }
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unrecognized_result_type_stops_the_loop() {
+        // The peer answers a call with a result type this crate cannot honor;
+        // the client must reject it rather than retry or read it as complete.
+        let (a, b) = duplex(64 * 1024);
+        let (ar, aw) = split(a);
+        let (br, bw) = split(b);
+        let client = Arc::new(
+            Client::new(Connection::client(ar, aw))
+                .with_mode(Mode::Stateless)
+                .with_elicitation(Arc::new(City("Doha"))),
+        );
+        let handle = tokio::spawn(async move {
+            let mut connection = Connection::new(br, bw, Role::Server);
+            while let Some(Frame::Message(Message::Request(request))) = connection.recv().await {
+                let result = json!({ "resultType": "something_new", "content": [] });
+                connection
+                    .send(Message::Response(Response::result(request.id, result)))
+                    .await
+                    .unwrap();
+            }
+        });
+        let error = client
+            .call_tool("book_flight", json!({}))
+            .await
+            .expect_err("an unknown resultType is invalid");
+        assert!(error.to_string().contains("something_new"));
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    /// A handler failure aborts the call instead of retrying with a bad answer.
+    #[tokio::test]
+    async fn a_handler_failure_aborts_the_call() {
+        struct Broken;
+
+        #[async_trait]
+        impl ElicitationHandler for Broken {
+            async fn elicit(&self, _params: &ElicitParams) -> Result<ElicitResult, Error> {
+                Err(Error::TransportClosed)
+            }
+        }
+
+        let (client, handle, seen) =
+            peered(Peer::default(), |c| c.with_elicitation(Arc::new(Broken)));
+        let error = client
+            .call_tool("book_flight", json!({}))
+            .await
+            .expect_err("the handler failed");
+        assert!(matches!(error, Error::TransportClosed));
+        assert_eq!(calls(&seen).len(), 1);
+        drop(client);
+        handle.await.unwrap();
+    }
+
+    /// The action vocabulary survives the round trip unchanged.
+    #[tokio::test]
+    async fn a_cancelled_elicitation_is_reported_as_cancel() {
+        struct Cancel;
+
+        #[async_trait]
+        impl ElicitationHandler for Cancel {
+            async fn elicit(&self, _params: &ElicitParams) -> Result<ElicitResult, Error> {
+                Ok(ElicitResult::cancel())
+            }
+        }
+
+        let (client, handle, seen) =
+            peered(Peer::default(), |c| c.with_elicitation(Arc::new(Cancel)));
+        client.call_tool("book_flight", json!({})).await.unwrap();
+        let attempts = calls(&seen);
+        let answer = &attempts[1]["params"]["inputResponses"]["ask-1"];
+        assert_eq!(answer["action"], "cancel");
+        assert_eq!(
+            serde_json::from_value::<ElicitResult>(answer.clone())
+                .unwrap()
+                .action,
+            ElicitAction::Cancel
+        );
         drop(client);
         handle.await.unwrap();
     }

@@ -511,6 +511,108 @@ mod integration {
         handle.abort();
     }
 
+    /// The multi round-trip flow over real HTTP: each attempt is its own POST,
+    /// so nothing but the echoed state ties them together. The peer is written
+    /// by hand because this crate's server cannot produce `input_required` yet.
+    #[tokio::test]
+    async fn input_required_is_fulfilled_across_separate_posts() {
+        use crate::client::ElicitationHandler;
+        use crate::protocol::mrtr::{
+            ElicitParams, ElicitResult, InputRequest, InputRequests, InputRequiredResult,
+        };
+        use crate::protocol::types::{CacheHint, CallToolResult, DiscoverResult};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct City;
+
+        #[async_trait]
+        impl ElicitationHandler for City {
+            async fn elicit(&self, _params: &ElicitParams) -> Result<ElicitResult, Error> {
+                let mut content = Map::new();
+                content.insert("city".to_owned(), json!("Paris"));
+                Ok(ElicitResult::accept(content))
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post({
+                let calls = Arc::clone(&calls);
+                let seen = Arc::clone(&seen);
+                move |body: axum::body::Bytes| {
+                    let calls = Arc::clone(&calls);
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        let value: Value = serde_json::from_slice(&body).unwrap();
+                        seen.lock().unwrap().push(value.clone());
+                        let id = value["id"].clone();
+                        let result = match value["method"].as_str().unwrap_or("") {
+                            "server/discover" => serde_json::to_value(DiscoverResult::new(
+                                vec![PROTOCOL_VERSION.to_owned()],
+                                crate::protocol::types::ServerCapabilities::default(),
+                                CacheHint::no_cache(),
+                            ))
+                            .unwrap(),
+                            "tools/call" => {
+                                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                                    let mut requests = InputRequests::new();
+                                    requests.insert(
+                                        "ask-1".to_owned(),
+                                        InputRequest::Elicit {
+                                            params: ElicitParams::form(
+                                                "Which city?",
+                                                json!({ "type": "object" }),
+                                            ),
+                                        },
+                                    );
+                                    serde_json::to_value(InputRequiredResult::new(
+                                        requests,
+                                        Some("opaque-blob".to_owned()),
+                                    ))
+                                    .unwrap()
+                                } else {
+                                    serde_json::to_value(CallToolResult::text("booked")).unwrap()
+                                }
+                            }
+                            other => panic!("unexpected method: {other}"),
+                        };
+                        axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = Client::http(format!("http://{address}/mcp"))
+            .unwrap()
+            .with_elicitation(Arc::new(City));
+        let result = client.call_tool("book_flight", json!({})).await.unwrap();
+        assert_eq!(result.fields.content[0].as_text(), Some("booked"));
+
+        let attempts: Vec<_> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["method"] == "tools/call")
+            .cloned()
+            .collect();
+        assert_eq!(attempts.len(), 2);
+        assert_ne!(attempts[0]["id"], attempts[1]["id"]);
+        assert_eq!(attempts[1]["params"]["requestState"], "opaque-blob");
+        assert_eq!(
+            attempts[1]["params"]["inputResponses"]["ask-1"]["content"]["city"],
+            "Paris"
+        );
+
+        handle.abort();
+    }
+
     #[tokio::test]
     async fn a_request_times_out_when_the_peer_never_answers() {
         // A listener that accepts but never responds: the deadline must fire.

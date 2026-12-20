@@ -16,7 +16,7 @@ Agent 调用它们与调用本地工具完全一致。
   工具执行失败以带内方式上报（`isError`），协议问题则以 JSON-RPC 错误返回。
 - **客户端** — 把 MCP 服务器作为子进程启动，列出并调用其工具。每个远端工具都实现
   内核 `Tool` 契约，无需任何适配代码即可接入 `golden-agent` 的 `ToolSet`。
-  请求超时后会自动取消。
+  请求超时后会自动取消；调用中途索取用户输入时，由 `ElicitationHandler` 应答。
 - **Streamable HTTP** — 两端还支持 `2026-07-28` 的 Streamable HTTP 传输（按需启用）：
   服务端挂载一个仅接受 POST 的端点，可合并进任意 axum router；客户端消费远端 HTTP
   端点。SSE 由 `axum` 与 `eventsource-stream` 处理，绝不手写帧。
@@ -188,11 +188,20 @@ HTTP 上的方言支持是不对称的：本 crate 的 HTTP **服务端**只讲 
 `Mode::Legacy` 客户端指向本 crate 的 HTTP 服务端会收到 `400 unsupported_version`；
 服务端的旧版互操作仅限 stdio。
 
+客户端已实现多轮 `input_required` 流程：用 `Client::with_elicitation` 安装
+`ElicitationHandler` 后，若某次调用返回 `resultType: "input_required"`，客户端会应答并
+重试，原样回传服务器的不透明 `requestState`，且每次重试用新的请求 id。安装 handler 同时
+也是声明 elicitation 能力的前提，因此只有装了 handler 服务器才可以索取输入；没有 handler
+时，真正的输入请求会作为协议错误上报，而负载卸减（只有 state、没有请求）仍会重试。
+重试次数有本地上限（`Error::TooManyRoundTrips`）。
+
 尚未实现：
 
 - [ ] `x-mcp-header` / `Mcp-Param-*` 镜像与非法工具剔除
 - [ ] 订阅（`subscriptions/listen`）与变更通知
-- [ ] 多轮 `input_required`（elicitation）流程
+- [ ] 服务端产出 `input_required`：内核工具契约是一次性的
+      （`call(args) -> Result<String, ToolError>`），工具无法在执行中途暂停去索取输入。
+      目前只有该流程的客户端一侧。
 - [ ] Resources、prompts 与 completions
 
 Roots、sampling 与 logging 已被规范弃用（SEP-2577），有意不实现。
