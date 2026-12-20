@@ -42,6 +42,8 @@ pub use golden_macros::{
     options_mapping, patch_mapping, post_mapping, put_mapping, trace_mapping,
 };
 
+pub use golden_kernel::{run_fallible_with, run_with};
+
 #[doc(hidden)]
 pub mod __private {
     pub use golden_kernel::request::extract;

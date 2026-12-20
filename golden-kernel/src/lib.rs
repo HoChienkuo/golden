@@ -31,6 +31,9 @@ pub use application::DEFAULT_PORT;
 #[cfg(feature = "web")]
 #[doc(hidden)]
 pub use application::{run, run_fallible};
+/// Application entry points that extend the assembled router before serving.
+#[cfg(feature = "web")]
+pub use application::{run_fallible_with, run_with};
 #[cfg(feature = "web")]
 pub use error::ApplicationError;
 
