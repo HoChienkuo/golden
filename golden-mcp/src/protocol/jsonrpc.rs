@@ -57,7 +57,7 @@ impl<'de> Deserialize<'de> for Version {
 }
 
 /// A request id: JSON-RPC allows a string or a number, never null.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Id {
     /// A numeric id.

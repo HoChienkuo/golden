@@ -32,6 +32,10 @@ mod error;
 pub mod protocol;
 pub mod transport;
 
+/// The MCP server exposing tools to a host.
+#[cfg(feature = "server")]
+pub mod server;
+
 /// The tool contract, re-exported from the kernel's `tool` domain.
 pub mod tool {
     pub use golden_kernel::tool::{

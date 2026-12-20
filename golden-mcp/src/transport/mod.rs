@@ -11,3 +11,6 @@
 pub mod stdio;
 
 pub use stdio::{Connection, Frame, Role, Sender};
+
+#[cfg(feature = "server")]
+pub use stdio::stdio_server;
