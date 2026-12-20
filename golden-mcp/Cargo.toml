@@ -1,0 +1,26 @@
+[package]
+name = "golden-mcp"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+description = "Model Context Protocol (MCP) support for Golden: expose registered tools to MCP hosts and consume remote MCP tools"
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["all"]
+client = []
+server = []
+all = ["client", "server"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["io-util", "sync"] }
+
+golden-kernel = { version = "0.1.14", path = "../golden-kernel", default-features = false, features = ["tool"] }
+golden-macros = { version = "0.1.14", path = "../golden-macros", default-features = false, features = ["agent"] }

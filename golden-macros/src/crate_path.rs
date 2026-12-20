@@ -20,7 +20,12 @@ pub fn golden_boot() -> syn::Result<TokenStream> {
 }
 
 pub fn tool_root() -> syn::Result<TokenStream> {
-    for package in ["golden-tools", "golden-agent", "golden-kernel"] {
+    for package in [
+        "golden-tools",
+        "golden-agent",
+        "golden-kernel",
+        "golden-mcp",
+    ] {
         let name = match crate_name(package) {
             Ok(FoundCrate::Itself) => package.to_owned(),
             Ok(FoundCrate::Name(name)) => name,
@@ -31,6 +36,6 @@ pub fn tool_root() -> syn::Result<TokenStream> {
     }
     Err(syn::Error::new(
         proc_macro2::Span::call_site(),
-        "expected golden-tools, golden-agent or golden-kernel with the tool feature",
+        "expected golden-tools, golden-agent, golden-kernel or golden-mcp with the tool feature",
     ))
 }

@@ -7,8 +7,8 @@ members = [
     "golden-kernel",
     "golden-macros",
     "golden-tools",
-    "golden-agent"
-]
+    "golden-agent",
+    "golden-mcp"]
 
 [workspace.package]
 version = "0.1.14"
