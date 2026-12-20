@@ -161,7 +161,8 @@ over HTTP; set `MCP_HTTP_URL` to make the agent example consume them.
 
 | Feature | Effect |
 | --- | --- |
-| `all` (default) | Both halves over stdio. |
+| `default` | Client and server over stdio. |
+| `all` | Client and server over both stdio and Streamable HTTP. |
 | `server` | Only the server and the stdio server transport. |
 | `client` | Only the client, remote tools, and the stdio child-process transport. |
 | `http-server` | Adds the Streamable HTTP server (`server` + axum). |

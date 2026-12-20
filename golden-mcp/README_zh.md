@@ -153,7 +153,8 @@ let tools = client.tools().await?;
 
 | Feature | 作用 |
 | --- | --- |
-| `all`（默认） | 两端，走 stdio。 |
+| `default` | 启用 stdio 客户端和服务端。 |
+| `all` | 启用 stdio 和 Streamable HTTP 的客户端和服务端。 |
 | `server` | 仅服务端与 stdio 服务端传输。 |
 | `client` | 仅客户端、远端工具与 stdio 子进程传输。 |
 | `http-server` | 增加 Streamable HTTP 服务端（`server` + axum）。 |
