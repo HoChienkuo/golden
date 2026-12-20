@@ -22,7 +22,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-use super::Client;
+use crate::client::Client;
 use crate::transport::Connection;
 
 /// How long [`StdioClient::shutdown`] waits for the child to exit on its own.
@@ -48,7 +48,7 @@ impl Client {
 /// A client together with the child process serving it.
 ///
 /// Keeping the child here means the process cannot outlive its owner by accident.
-/// For a graceful exit, drop every [`RemoteTool`](super::RemoteTool) and the
+/// For a graceful exit, drop every [`RemoteTool`](crate::client::RemoteTool) and the
 /// [`Client`] handle first: they hold `Arc<Client>` clones, and the last one
 /// closing the write half is what sends the child stdin EOF.
 pub struct StdioClient {

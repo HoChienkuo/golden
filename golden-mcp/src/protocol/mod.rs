@@ -14,6 +14,9 @@
 //!   `headers` the `x-mcp-header` schema extension, when either HTTP feature is
 //!   enabled.
 
+mod capabilities;
+mod content;
+mod discovery;
 #[cfg(any(feature = "http-client", feature = "http-server"))]
 pub mod headers;
 #[cfg(any(feature = "http-client", feature = "http-server"))]
@@ -21,9 +24,13 @@ pub mod http;
 pub mod jsonrpc;
 pub mod legacy;
 pub mod mapping;
+mod metadata;
 pub mod mrtr;
 pub mod notifications;
+mod pagination;
+mod result;
 pub mod subscriptions;
+mod tools;
 pub mod types;
 
 pub use jsonrpc::{Id, Message, Notification, Outcome, Request, Response, RpcError};

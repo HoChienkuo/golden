@@ -1,4 +1,4 @@
-//! The MCP client: consuming remote tools as kernel [`Tool`] values.
+//! The MCP client: consuming remote tools as kernel [`Tool`](crate::Tool) values.
 //!
 //! [`Client`](crate::client::Client) correlates requests with responses over a
 //! [`Connection`](crate::transport::Connection);
@@ -50,18 +50,136 @@
 //! ```
 
 mod cache;
+mod discovery;
 mod elicitation;
-mod exchange;
-/// The Streamable HTTP client transport, when `http-client` is enabled.
-#[cfg(feature = "http-client")]
-mod http;
+mod negotiation;
 mod progress;
 mod remote_tool;
 mod request;
-mod stdio;
+#[cfg(test)]
+mod tests;
+mod tools;
 
+pub use crate::transport::stdio::child::StdioClient;
 pub use elicitation::ElicitationHandler;
+pub use negotiation::Mode;
 pub use progress::ProgressHandler;
 pub use remote_tool::RemoteTool;
-pub use request::{Client, Mode};
-pub use stdio::StdioClient;
+
+use crate::protocol::types::{DiscoverResult, Implementation, Tool as WireTool};
+use crate::transport::Connection;
+use crate::transport::exchange::Exchange;
+use crate::transport::stdio::StdioExchange;
+use cache::Cache;
+use negotiation::Resolved;
+pub(crate) use progress::Progress;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::AsyncRead;
+use tokio::sync::OnceCell;
+
+/// How long a request waits for its response unless [`Client::with_timeout`] says otherwise.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// An MCP client over one connection, speaking either protocol revision.
+///
+/// Share it as `Arc<Client>` to list tools ([`Client::tools`]) and call them; each
+/// returned [`RemoteTool`] holds a clone of the handle. By default the client
+/// probes for the stateless revision and falls back to legacy `initialize`
+/// negotiation; pin the dialect with [`Client::with_mode`].
+pub struct Client {
+    exchange: Arc<dyn Exchange>,
+    timeout: Duration,
+    info: Implementation,
+    mode: Mode,
+    elicitation: Option<Arc<dyn ElicitationHandler>>,
+    /// Where request-scoped progress goes, when a handler is installed.
+    progress: Option<Arc<Progress>>,
+    resolved: OnceCell<Resolved>,
+    /// The last tool listing, while its freshness hint holds.
+    tools_cache: Cache<Vec<WireTool>>,
+    /// The last discovery answer, while its freshness hint holds.
+    discover_cache: Cache<DiscoverResult>,
+}
+
+impl Client {
+    /// Builds a client over `connection`, spawning its read loop.
+    ///
+    /// The read half must be `Send + 'static` because the loop runs as a task.
+    pub fn new<R>(connection: Connection<R>) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+    {
+        Self::from_exchange(Arc::new(StdioExchange::new(connection)))
+    }
+
+    /// Builds a client over an arbitrary transport implementation.
+    pub(crate) fn from_exchange(exchange: Arc<dyn Exchange>) -> Self {
+        Self {
+            exchange,
+            timeout: DEFAULT_TIMEOUT,
+            info: Implementation::new("golden-mcp", env!("CARGO_PKG_VERSION")),
+            mode: Mode::Auto,
+            elicitation: None,
+            progress: None,
+            resolved: OnceCell::new(),
+            tools_cache: Cache::new(),
+            discover_cache: Cache::new(),
+        }
+    }
+
+    /// Sets how long each request waits before timing out and cancelling.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Sets the software identity reported in request `_meta` and `initialize`.
+    pub fn with_info(mut self, info: Implementation) -> Self {
+        self.info = info;
+        self
+    }
+
+    /// Pins the protocol dialect, skipping [`Mode::Auto`] probing.
+    pub fn with_mode(mut self, mode: Mode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Answers the input a server requests mid-call through `handler`.
+    ///
+    /// Installing a handler declares the elicitation capability in every
+    /// request's `_meta`, which is what permits a server to ask. Without one,
+    /// an `input_required` result carrying real requests is a protocol error;
+    /// load shedding (state but no requests) is still retried.
+    pub fn with_elicitation(mut self, handler: Arc<dyn ElicitationHandler>) -> Self {
+        self.elicitation = Some(handler);
+        self
+    }
+
+    /// Reports progress on calls made through this client to `handler`.
+    ///
+    /// Installing a handler is what opts a call in: each attempt advertises a
+    /// `progressToken` in its `_meta`, and the server may then report against
+    /// it until that attempt completes. The token is unique to the attempt, so
+    /// a retried call (after `input_required`) reports under a fresh token and
+    /// the previous one stops being delivered. Without a handler no token is
+    /// sent and the server has nothing to report under. The legacy revision
+    /// has no `_meta`, so it carries no progress request.
+    pub fn with_progress(mut self, handler: Arc<dyn ProgressHandler>) -> Self {
+        let sink = Arc::new(Progress::new(handler));
+        self.exchange.set_progress(Arc::clone(&sink));
+        self.progress = Some(sink);
+        self
+    }
+
+    /// Discards the cached discovery and tool listings.
+    ///
+    /// Both are otherwise reused until the server's `ttlMs` hint runs out. Call
+    /// this when there is reason to believe the server changed sooner than its
+    /// hint promised; the next read fetches again.
+    pub fn invalidate_cache(&self) {
+        self.tools_cache.clear();
+        self.discover_cache.clear();
+    }
+}
