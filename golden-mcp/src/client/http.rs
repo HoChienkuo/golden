@@ -174,6 +174,11 @@ impl HttpExchange {
         // method arrives as 404 and an unsupported version as 400, and callers
         // act on the code rather than the status.
         if let Ok(parsed) = serde_json::from_slice::<Response>(&bytes) {
+            if parsed.id.as_ref() != id
+                && !(parsed.id.is_none() && matches!(parsed.outcome, Outcome::Error(_)))
+            {
+                return Err(Error::ResponseIdMismatch);
+            }
             return match parsed.outcome {
                 Outcome::Result(value) => Ok(value),
                 Outcome::Error(error) => Err(Error::from(error)),
@@ -381,6 +386,22 @@ mod integration {
     use serde_json::json;
     use std::sync::Arc;
     use tokio::task::JoinHandle;
+
+    #[tokio::test]
+    async fn json_response_must_match_the_request_id() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post(|| async {
+                axum::Json(json!({"jsonrpc":"2.0","id":999,"result":{}}))
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let result = Client::http(url).unwrap().discover().await;
+        task.abort();
+        assert!(matches!(result, Err(Error::ResponseIdMismatch)));
+    }
 
     struct Echo;
 

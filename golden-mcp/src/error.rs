@@ -45,6 +45,14 @@ pub enum Error {
         supported: Vec<String>,
     },
 
+    /// A tool listing repeated a cursor or exceeded the local limits.
+    #[error("invalid tool pagination: {0}")]
+    Pagination(&'static str),
+
+    /// A response did not identify the request it belongs to.
+    #[error("unexpected JSON-RPC response id")]
+    ResponseIdMismatch,
+
     /// A request did not complete within its deadline.
     #[error("request timed out")]
     Timeout,

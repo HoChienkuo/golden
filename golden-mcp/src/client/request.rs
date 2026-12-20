@@ -23,6 +23,7 @@
 //!
 //! Other server notifications (subscriptions) are not consumed yet.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -252,6 +253,9 @@ impl Client {
 
     /// Lists every tool, following `nextCursor` across pages.
     ///
+    /// Listings are limited to 1,024 pages and 65,536 advertised tools.
+    /// Repeated cursors or exceeding either limit return [`Error::Pagination`].
+    ///
     /// Each tool becomes a [`RemoteTool`] sharing this client handle, ready to
     /// add to an agent's tool set.
     ///
@@ -294,6 +298,10 @@ impl Client {
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
         let mut expires_at: Option<Instant> = None;
+        const MAX_PAGES: usize = 1024;
+        const MAX_TOOLS: usize = 65_536;
+        let mut seen = HashSet::new();
+        let mut remaining = MAX_TOOLS;
         let mut cacheable = true;
         loop {
             let params = if legacy {
@@ -316,13 +324,24 @@ impl Client {
                 }
                 None => cacheable = false,
             }
+            remaining = remaining
+                .checked_sub(result.fields.tools.len())
+                .ok_or(Error::Pagination("too many tools"))?;
             for wire in result.fields.tools {
                 if self.advertises(&wire) {
                     tools.push(wire);
                 }
             }
             match result.fields.next_cursor {
-                Some(next) => cursor = Some(next),
+                Some(next) => {
+                    if !seen.insert(next.clone()) {
+                        return Err(Error::Pagination("repeated cursor"));
+                    }
+                    if seen.len() >= MAX_PAGES {
+                        return Err(Error::Pagination("too many pages"));
+                    }
+                    cursor = Some(next);
+                }
                 None => break,
             }
         }
@@ -518,7 +537,12 @@ impl Client {
         let init: InitializeResult = serde_json::from_value(value)?;
         match init.protocol_version.as_str() {
             LEGACY_PROTOCOL_VERSION => {
-                self.exchange.notify(initialized_notification()).await?;
+                tokio::time::timeout(
+                    self.timeout,
+                    self.exchange.notify(initialized_notification()),
+                )
+                .await
+                .map_err(|_| Error::Timeout)??;
                 Ok(Resolved {
                     legacy: true,
                     init: Some(init),
@@ -691,6 +715,35 @@ mod integration {
     use serde_json::json;
     use tokio::io::{duplex, split};
     use tokio::task::JoinHandle;
+
+    #[tokio::test]
+    async fn repeated_cursor_stops_listing() {
+        use crate::protocol::{Message, Response};
+        use crate::transport::Frame;
+        let (a, b) = duplex(4096);
+        let (ar, aw) = split(a);
+        let (br, bw) = split(b);
+        let client = Client::new(Connection::client(ar, aw)).with_mode(Mode::Stateless);
+        let mut peer = Connection::server(br, bw);
+        let reply = async {
+            for _ in 0..2 {
+                let Some(Frame::Message(Message::Request(req))) = peer.recv().await else {
+                    panic!("missing request")
+                };
+                peer.send(Message::Response(Response::result(
+                    req.id,
+                    json!({"tools":[],"nextCursor":"same"}),
+                )))
+                .await
+                .unwrap();
+            }
+        };
+        let (result, ()) = tokio::join!(client.list_tools_wire(), reply);
+        assert!(
+            matches!(result, Err(Error::Pagination("repeated cursor"))),
+            "{result:?}"
+        );
+    }
 
     struct Echo;
 

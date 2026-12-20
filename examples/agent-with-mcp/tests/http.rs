@@ -23,24 +23,33 @@ async fn lists_and_calls_tools_over_real_http() {
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_mcp-weather-http"))
         .env("MCP_HTTP_PORT", port.to_string())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
 
     let client = Arc::new(Client::http(format!("http://127.0.0.1:{port}/mcp")).unwrap());
 
-    // The child needs a moment to bind; retry discovery until it answers.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    let discovered = loop {
-        match client.discover().await {
-            Ok(discovered) => break discovered,
-            Err(_) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+    // Wait for the listener separately so discovery errors aren't retried
+    // as startup delays. Bound each connect on platforms with slow refusals.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("HTTP server exited before binding: {status}");
             }
-            Err(error) => panic!("the HTTP server never came up: {error}"),
+            if let Ok(Ok(_)) = tokio::time::timeout(
+                Duration::from_millis(250),
+                tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
+            )
+            .await
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    };
+    })
+    .await
+    .expect("HTTP server did not bind within 30 seconds");
+    let discovered = client.discover().await.unwrap();
     assert_eq!(
         discovered.fields.supported_versions,
         vec![golden_mcp::protocol::PROTOCOL_VERSION]

@@ -131,9 +131,11 @@ impl StdioClient {
     /// child will not see EOF and is killed once the grace period expires.
     pub async fn shutdown(mut self) -> io::Result<()> {
         drop(self.client);
-        if timeout(SHUTDOWN_GRACE, self.child.wait()).await.is_err() {
-            self.child.kill().await?;
-            self.child.wait().await?;
+        match timeout(SHUTDOWN_GRACE, self.child.wait()).await {
+            Ok(status) => {
+                status?;
+            }
+            Err(_) => self.child.kill().await?,
         }
         Ok(())
     }

@@ -119,6 +119,25 @@ impl StdioExchange {
     }
 }
 
+// Dropping the caller's future must also release its waiter.
+struct Waiter<'a> {
+    exchange: &'a StdioExchange,
+    id: Id,
+    sent: bool,
+}
+
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        let pending = self.exchange.lock().remove(&self.id);
+        if pending.is_some() && self.sent {
+            // Cancellation is best effort, even when the writer is blocked.
+            self.exchange
+                .sender
+                .try_notify(CancelledParams::new(self.id.clone()).into_notification());
+        }
+    }
+}
+
 #[async_trait]
 impl Exchange for StdioExchange {
     async fn request(
@@ -132,22 +151,18 @@ impl Exchange for StdioExchange {
         self.lock().insert(id.clone(), tx);
 
         let request = Request::new(id.clone(), method, params);
-        if let Err(error) = self.sender.send(Message::Request(request)).await {
-            self.lock().remove(&id);
-            return Err(error);
-        }
-
-        match timeout(deadline, rx).await {
-            Ok(Ok(result)) => result,
-            // The read loop dropped the waiter: the transport closed.
-            Ok(Err(_)) => Err(Error::TransportClosed),
-            Err(_) => {
-                self.lock().remove(&id);
-                let cancelled = CancelledParams::new(id).into_notification();
-                let _ = self.sender.send(Message::Notification(cancelled)).await;
-                Err(Error::Timeout)
-            }
-        }
+        let mut waiter = Waiter {
+            exchange: self,
+            id,
+            sent: false,
+        };
+        timeout(deadline, async {
+            self.sender.send(Message::Request(request)).await?;
+            waiter.sent = true;
+            rx.await.map_err(|_| Error::TransportClosed)?
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
     }
 
     async fn notify(&self, notification: Notification) -> Result<(), Error> {
@@ -215,5 +230,39 @@ where
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     for (_, waiter) in pending.drain() {
         let _ = waiter.send(Err(Error::TransportClosed));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stalled_writer_cannot_block_timeouts_or_cancellation() {
+        let (stream, _peer) = tokio::io::duplex(1);
+        let (read, write) = tokio::io::split(stream);
+        let exchange = StdioExchange::new(Connection::client(read, write));
+        let requests =
+            (0..40).map(|_| exchange.request("ping", Map::new(), Duration::from_millis(20)));
+        let results = timeout(
+            Duration::from_secs(2),
+            futures_util::future::join_all(requests),
+        )
+        .await
+        .unwrap();
+        assert!(results.iter().all(|r| matches!(r, Err(Error::Timeout))));
+        assert!(exchange.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dropping_request_removes_waiter() {
+        let (stream, _peer) = tokio::io::duplex(256);
+        let (read, write) = tokio::io::split(stream);
+        let exchange = StdioExchange::new(Connection::client(read, write));
+        let mut request = exchange.request("ping", Map::new(), Duration::from_secs(30));
+        assert!(futures_util::poll!(&mut request).is_pending());
+        assert_eq!(exchange.lock().len(), 1);
+        drop(request);
+        assert!(exchange.lock().is_empty());
     }
 }

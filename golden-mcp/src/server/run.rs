@@ -7,7 +7,9 @@
 //! message is sent for that request. Read EOF ends the loop; in-flight calls are
 //! drained so their responses flush before the write half closes.
 
+use futures_util::FutureExt;
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -88,7 +90,10 @@ where
                         let key = id.clone();
                         let dialect = session;
                         let abort = tasks.spawn(async move {
-                            let response = dispatch(&server, request, dialect, &sender).await;
+                            let response = AssertUnwindSafe(dispatch(&server, request, dialect, &sender))
+                                .catch_unwind().await.unwrap_or_else(|_| Response::error(
+                                    id.clone(), crate::protocol::RpcError::internal("request handler panicked")
+                                ));
                             let _ = sender.send(Message::Response(response)).await;
                             id
                         });
@@ -235,6 +240,42 @@ mod tests {
                 .unwrap_or_default()
                 .to_owned())
         }
+    }
+
+    struct Panics;
+
+    #[async_trait]
+    impl Tool for Panics {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new("panics", "Panics.", json!({"type":"object"}))
+        }
+
+        async fn call(&self, _: Value) -> Result<String, ToolError> {
+            panic!("private failure details")
+        }
+    }
+
+    #[tokio::test]
+    async fn panic_returns_internal_error_and_connection_survives() {
+        let (mut client, conn) = pair();
+        let server = Arc::new(Server::new(vec![Arc::new(Panics)]).unwrap());
+        let handle = tokio::spawn(serve(conn, server));
+        client.send(call_request(1, "panics", "")).await.unwrap();
+        let response = response_of(
+            tokio::time::timeout(std::time::Duration::from_secs(2), client.recv())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(response.id, Some(Id::Number(1)));
+        let Outcome::Error(error) = response.outcome else {
+            panic!("expected error")
+        };
+        assert_eq!(error.code, crate::protocol::jsonrpc::INTERNAL_ERROR);
+        assert!(!error.message.contains("private"));
+        client.send(discover_request(2)).await.unwrap();
+        assert_eq!(response_of(client.recv().await).id, Some(Id::Number(2)));
+        drop(client);
+        handle.await.unwrap().unwrap();
     }
 
     /// Never completes on its own, so only cancellation can stop it.

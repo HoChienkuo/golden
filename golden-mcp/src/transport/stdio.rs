@@ -110,6 +110,11 @@ impl Sender {
             .map_err(|_| Error::TransportClosed)
     }
 
+    #[cfg(feature = "client")]
+    pub(crate) fn try_notify(&self, note: crate::protocol::Notification) {
+        let _ = self.tx.try_send(Message::Notification(note));
+    }
+
     /// The role this sender enforces.
     pub fn role(&self) -> Role {
         self.role
@@ -122,7 +127,7 @@ impl Sender {
 /// half stays here. `R` need not be `Send` because it is never spawned, while the
 /// write half must be `Send + 'static`.
 pub struct Connection<R> {
-    reader: BufReader<R>,
+    reader: tokio::io::Lines<BufReader<R>>,
     sender: Sender,
 }
 
@@ -135,7 +140,7 @@ impl<R: AsyncRead + Unpin> Connection<R> {
         let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
         tokio::spawn(write_loop(writer, rx));
         Self {
-            reader: BufReader::new(reader),
+            reader: BufReader::new(reader).lines(),
             sender: Sender { tx, role },
         }
     }
@@ -174,11 +179,9 @@ impl<R: AsyncRead + Unpin> Connection<R> {
     /// [`Frame::InvalidRequest`].
     pub async fn recv(&mut self) -> Option<Frame> {
         loop {
-            let mut line = String::new();
-            match self.reader.read_line(&mut line).await {
-                Ok(0) | Err(_) => return None,
-                Ok(_) => {}
-            }
+            // serve() races this read against task completion. Lines keeps
+            // a partial frame across cancellation of next_line().
+            let line = self.reader.next_line().await.ok()??;
             if line.trim().is_empty() {
                 continue;
             }
@@ -232,6 +235,18 @@ mod tests {
 
     fn params(value: Value) -> serde_json::Map<String, Value> {
         value.as_object().expect("an object literal").clone()
+    }
+
+    #[tokio::test]
+    async fn cancelled_read_preserves_partial_frame() {
+        let (mut peer, reader) = duplex(256);
+        let mut conn = Connection::server(reader, tokio::io::sink());
+        let mut line = serde_json::to_vec(&request(1)).unwrap();
+        line.push(b'\n');
+        peer.write_all(&line[..8]).await.unwrap();
+        assert!(futures_util::poll!(Box::pin(conn.recv())).is_pending());
+        peer.write_all(&line[8..]).await.unwrap();
+        assert_eq!(conn.recv().await, Some(Frame::Message(request(1))));
     }
 
     fn request(id: i64) -> Message {
