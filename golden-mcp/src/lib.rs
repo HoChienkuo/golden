@@ -9,6 +9,10 @@
 //! `golden-mcp` can register tools with [`#[tool]`](macro@tool), exactly like
 //! one depending on `golden-agent`.
 //!
+//! [`protocol`] holds the wire types for MCP version
+//! [`PROTOCOL_VERSION`](protocol::PROTOCOL_VERSION), which is stateless: no
+//! handshake, no session, capabilities declared per request.
+//!
 //! ```ignore
 //! use golden_mcp::tool;
 //!
@@ -24,6 +28,9 @@
 // keeps those paths working inside this crate itself.
 extern crate self as golden_mcp;
 
+mod error;
+pub mod protocol;
+
 /// The tool contract, re-exported from the kernel's `tool` domain.
 pub mod tool {
     pub use golden_kernel::tool::{
@@ -33,6 +40,7 @@ pub mod tool {
 }
 
 pub use async_trait::async_trait;
+pub use error::Error;
 pub use tool::{
     FromToolSpec, Tool, ToolAnnotations, ToolDefinition, ToolError, ToolSpec, input_schema,
     parse_arguments, registered_tools, render_tools, tool_specs,
