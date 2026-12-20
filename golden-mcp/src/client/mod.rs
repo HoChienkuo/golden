@@ -8,7 +8,12 @@
 //! [`StdioClient`](crate::client::StdioClient) owns a server running as a child
 //! process.
 //!
-//! Only `server/discover`, `tools/list` and `tools/call` are issued. Server
+//! The dialect is negotiated once per connection: by default the client probes
+//! `server/discover` and falls back to the legacy `2025-06-18` `initialize`
+//! handshake when the server does not know that method.
+//! [`Mode`](crate::client::Mode) pins one revision instead of probing.
+//!
+//! Only discovery/handshake, `tools/list` and `tools/call` are issued. Server
 //! notifications are not consumed yet, and an `input_required` result is
 //! reported as an error rather than fulfilled.
 //!
@@ -32,5 +37,5 @@ mod request;
 mod stdio;
 
 pub use remote_tool::RemoteTool;
-pub use request::Client;
+pub use request::{Client, Mode};
 pub use stdio::StdioClient;

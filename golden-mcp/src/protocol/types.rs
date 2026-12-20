@@ -457,9 +457,12 @@ pub type DiscoverParams = RequestParams;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoverFields {
-    /// How many milliseconds this advertisement stays fresh.
+    /// How many milliseconds this advertisement stays fresh. Absent in results
+    /// from pre-2026-07-28 servers, which carry no cache hints.
+    #[serde(default)]
     pub ttl_ms: u64,
     /// Who may cache this advertisement.
+    #[serde(default = "default_cache_scope")]
     pub cache_scope: CacheScope,
     /// The protocol versions the server supports; the client picks one.
     pub supported_versions: Vec<String>,
@@ -529,9 +532,12 @@ impl Default for PaginatedParams {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListToolsFields {
-    /// How many milliseconds this listing stays fresh.
+    /// How many milliseconds this listing stays fresh. Absent in results from
+    /// pre-2026-07-28 servers, which carry no cache hints.
+    #[serde(default)]
     pub ttl_ms: u64,
     /// Who may cache this listing.
+    #[serde(default = "default_cache_scope")]
     pub cache_scope: CacheScope,
     /// The tools on this page.
     pub tools: Vec<Tool>,
@@ -825,6 +831,14 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// The cache scope assumed when a result carries no hint.
+///
+/// Pre-2026-07-28 results omit `cacheScope`; pairing this with the defaulted
+/// `ttlMs` of `0` reads as "do not cache", matching [`CacheHint::no_cache`].
+fn default_cache_scope() -> CacheScope {
+    CacheScope::Private
+}
+
 /// Whether a field holding an optional JSON value should be left off the wire.
 ///
 /// Only `None` is omitted. `Some(Value::Null)` is a meaningful structured result
@@ -1078,6 +1092,22 @@ mod tests {
             serde_json::from_value::<ListToolsResult>(wire).unwrap(),
             result
         );
+    }
+
+    #[test]
+    fn legacy_results_without_cache_hints_or_result_type_still_parse() {
+        // Pre-2026-07-28 servers send neither cache hints nor resultType.
+        let list = json!({ "tools": [], "nextCursor": "7" });
+        let parsed: ListToolsResult = serde_json::from_value(list).unwrap();
+        assert_eq!(parsed.fields.ttl_ms, 0);
+        assert_eq!(parsed.fields.cache_scope, CacheScope::Private);
+        assert_eq!(parsed.fields.next_cursor.as_deref(), Some("7"));
+        assert_eq!(parsed.result_type, ResultType::complete());
+
+        let call = json!({ "content": [{ "type": "text", "text": "ok" }] });
+        let parsed: CallToolResult = serde_json::from_value(call).unwrap();
+        assert!(!parsed.fields.is_error);
+        assert_eq!(parsed.fields.content[0].as_text(), Some("ok"));
     }
 
     #[test]

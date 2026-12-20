@@ -5,11 +5,14 @@
 //!
 //! - [`jsonrpc`] is the envelope, kept untyped so unknown methods still decode.
 //! - [`types`] holds the common shapes and the tool bridge.
+//! - [`legacy`] covers the `initialize` lifecycle of protocol version
+//!   `2025-06-18`, which stateless peers no longer use.
 //! - [`notifications`], [`subscriptions`] and [`mrtr`] cover the out-of-band and
 //!   multi round-trip flows.
 //! - [`mapping`] converts between the wire types and the kernel's tool contract.
 
 pub mod jsonrpc;
+pub mod legacy;
 pub mod mapping;
 pub mod mrtr;
 pub mod notifications;
@@ -17,6 +20,7 @@ pub mod subscriptions;
 pub mod types;
 
 pub use jsonrpc::{Id, Message, Notification, Outcome, Request, Response, RpcError};
+pub use legacy::LEGACY_PROTOCOL_VERSION;
 pub use types::PROTOCOL_VERSION;
 
 // The wire `Tool` is deliberately not re-exported: the crate root already

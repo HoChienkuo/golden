@@ -23,6 +23,7 @@
 //! ```
 
 mod handler;
+mod legacy;
 mod run;
 
 pub use handler::Server;

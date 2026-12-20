@@ -5,7 +5,7 @@
 //! framing across a process boundary, stderr staying out of the protocol, and
 //! stdin EOF as the shutdown signal.
 
-use golden_mcp::client::StdioClient;
+use golden_mcp::client::{Mode, StdioClient};
 use golden_mcp::tool::{Tool, ToolError};
 use serde_json::json;
 
@@ -67,6 +67,41 @@ async fn invalid_arguments_surface_as_kernel_tool_errors() {
         .await
         .expect_err("missing required argument");
     assert!(matches!(error, ToolError::Execution { .. }));
+
+    drop(tools);
+    drop(client);
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_mode_negotiates_with_a_real_child_process() {
+    let server = StdioClient::spawn_with(server_program(), Vec::<String>::new(), |client| {
+        client.with_mode(Mode::Legacy)
+    })
+    .unwrap();
+    let client = server.client().clone();
+
+    // Our server counters the legacy offer down to 2025-06-18, so discovery is
+    // synthesized from the handshake rather than sent as `server/discover`.
+    let discovered = client.discover().await.unwrap();
+    assert_eq!(
+        discovered.fields.supported_versions,
+        vec![golden_mcp::protocol::LEGACY_PROTOCOL_VERSION]
+    );
+
+    let tools = client.tools().await.unwrap();
+    let mut names: Vec<_> = tools.iter().map(|t| t.spec().name.to_string()).collect();
+    names.sort();
+    assert_eq!(names, vec!["get_weather", "to_fahrenheit"]);
+
+    let converted = tools
+        .iter()
+        .find(|t| t.spec().name == "to_fahrenheit")
+        .expect("the conversion tool is advertised");
+    assert_eq!(
+        converted.call(json!({ "celsius": 100.0 })).await.unwrap(),
+        "212 °F"
+    );
 
     drop(tools);
     drop(client);

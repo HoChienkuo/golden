@@ -66,6 +66,34 @@ impl StdioClient {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        Self::spawn_with(program, args, |client| client)
+    }
+
+    /// Spawns `program` with `args`, configuring the client before it is shared.
+    ///
+    /// [`Client`]'s builders consume `self`, so they must run before the handle
+    /// is wrapped in an `Arc`; this is the hook for them. Use it to pin the
+    /// protocol dialect or set a timeout:
+    ///
+    /// ```ignore
+    /// use golden_mcp::client::{Mode, StdioClient};
+    ///
+    /// let server = StdioClient::spawn_with("my-mcp-server", ["--stdio"], |c| {
+    ///     c.with_mode(Mode::Legacy)
+    /// })?;
+    /// ```
+    ///
+    /// Must be called from within a Tokio runtime: the connection's writer and
+    /// the stderr forwarder run as spawned tasks.
+    pub fn spawn_with<I, S>(
+        program: impl AsRef<OsStr>,
+        args: I,
+        configure: impl FnOnce(Client) -> Client,
+    ) -> io::Result<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::piped())
@@ -86,7 +114,7 @@ impl StdioClient {
             }
         });
 
-        let client = Arc::new(Client::new(Connection::client(stdout, stdin)));
+        let client = Arc::new(configure(Client::new(Connection::client(stdout, stdin))));
         Ok(Self { client, child })
     }
 

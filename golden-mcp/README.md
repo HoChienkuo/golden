@@ -119,12 +119,21 @@ transport/protocol failure becomes `ToolError::Other` wrapping the typed
 ## Scope and roadmap
 
 Implemented: the tool surface (`server/discover`, `tools/list`, `tools/call`)
-over stdio, on both ends. Not yet implemented:
+over stdio, on both ends, plus legacy `initialize` compatibility with
+`2025-06-18` peers.
+
+The client negotiates once per connection: it probes `server/discover` and falls
+back to the `initialize` handshake when the server does not know that method.
+Pin a dialect with `Client::with_mode(Mode::Stateless | Mode::Legacy)`, or reach
+it through `StdioClient::spawn_with`. The server answers `initialize` by
+negotiating down to `2025-06-18` and keeps session state in `serve`, so the same
+tool logic serves both revisions.
+
+Not yet implemented:
 
 - [ ] Streamable HTTP transport
 - [ ] Subscriptions (`subscriptions/listen`) and change notifications
 - [ ] Multi round-trip `input_required` (elicitation) flows
-- [ ] Legacy `initialize` compatibility for pre-2026-07-28 servers
 - [ ] Resources, prompts, and completions
 
 Roots, sampling, and logging are deprecated by the specification (SEP-2577) and

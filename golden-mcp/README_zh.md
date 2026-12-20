@@ -114,13 +114,19 @@ golden-mcp = { version = "0.1", default-features = false, features = ["client"] 
 
 ## 范围与规划
 
-已实现：stdio 之上、两端的工具面（`server/discover`、`tools/list`、`tools/call`）。
+已实现：stdio 之上、两端的工具面（`server/discover`、`tools/list`、`tools/call`），
+以及与 `2025-06-18` 对端兼容的旧版 `initialize`。
+
+客户端每条连接只协商一次：先探测 `server/discover`，若服务器不认识该方法则回退到
+`initialize` 握手。可用 `Client::with_mode(Mode::Stateless | Mode::Legacy)` 固定方言，
+或通过 `StdioClient::spawn_with` 设置。服务器在应答 `initialize` 时协商降级到
+`2025-06-18`，会话状态保存在 `serve` 中，因此同一套工具逻辑同时服务两个修订版。
+
 尚未实现：
 
 - [ ] Streamable HTTP 传输
 - [ ] 订阅（`subscriptions/listen`）与变更通知
 - [ ] 多轮 `input_required`（elicitation）流程
-- [ ] 兼容 2026-07-28 之前服务器的旧版 `initialize`
 - [ ] Resources、prompts 与 completions
 
 Roots、sampling 与 logging 已被规范弃用（SEP-2577），有意不实现。

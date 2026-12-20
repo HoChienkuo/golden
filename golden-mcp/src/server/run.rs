@@ -15,8 +15,10 @@ use tokio::io::AsyncRead;
 use tokio::task::{AbortHandle, JoinSet};
 
 use super::Server;
+use super::legacy::{self, Session};
 use crate::Error;
 use crate::protocol::jsonrpc::{Id, Message};
+use crate::protocol::legacy::METHOD_PING;
 use crate::protocol::notifications::{CancelledParams, METHOD_CANCELLED};
 use crate::transport::{Connection, Frame};
 
@@ -32,6 +34,7 @@ where
     let sender = connection.sender();
     let mut tasks: JoinSet<Id> = JoinSet::new();
     let mut inflight: HashMap<Id, AbortHandle> = HashMap::new();
+    let mut session = Session::Open;
 
     loop {
         tokio::select! {
@@ -40,18 +43,57 @@ where
                     None => break,
                     Some(Frame::Message(Message::Request(request))) => {
                         let id = request.id.clone();
+
+                        // `initialize` transitions the session, so it is answered
+                        // inline rather than spawned: later requests must see the
+                        // negotiated dialect.
+                        if legacy::is_initialize(&request.method) {
+                            let (response, next) = legacy::handle_initialize(&server, request);
+                            session = next;
+                            let _ = sender.send(Message::Response(response)).await;
+                            continue;
+                        }
+
+                        // Before a dialect is established, only ping and a
+                        // stateless-declared request may proceed; a legacy peer
+                        // must finish its handshake first.
+                        if matches!(session, Session::Open | Session::AwaitingInitialized) {
+                            if request.method == METHOD_PING {
+                                let _ = sender
+                                    .send(Message::Response(legacy::ping_response(id)))
+                                    .await;
+                                continue;
+                            }
+                            if session == Session::Open && Session::looks_stateless(&request) {
+                                session = Session::Stateless;
+                            } else {
+                                let _ = sender
+                                    .send(Message::Response(legacy::not_initialized(id)))
+                                    .await;
+                                continue;
+                            }
+                        }
+
                         let server = Arc::clone(&server);
                         let sender = sender.clone();
                         let key = id.clone();
+                        let dialect = session;
                         let abort = tasks.spawn(async move {
-                            let response = server.handle(request).await;
+                            let response = match dialect {
+                                Session::Legacy => legacy::handle_legacy(&server, request).await,
+                                _ => server.handle(request).await,
+                            };
                             let _ = sender.send(Message::Response(response)).await;
                             id
                         });
                         inflight.insert(key, abort);
                     }
                     Some(Frame::Message(Message::Notification(note))) => {
-                        if note.method == METHOD_CANCELLED
+                        if legacy::is_initialized(&note.method) {
+                            if session == Session::AwaitingInitialized {
+                                session = Session::Legacy;
+                            }
+                        } else if note.method == METHOD_CANCELLED
                             && let Some(params) = note.params
                             && let Ok(cancelled) =
                                 serde_json::from_value::<CancelledParams>(Value::Object(params))
@@ -284,6 +326,129 @@ mod tests {
 
         drop(aw);
         drop(lines);
+        handle.await.unwrap().unwrap();
+    }
+
+    /// Sends a raw request and reads the response, for lifecycle tests.
+    async fn round_trip(
+        client: &mut Connection<impl AsyncRead + Unpin>,
+        id: i64,
+        method: &str,
+        params: Value,
+    ) -> Response {
+        let request = Request::new(
+            Id::Number(id),
+            method,
+            params.as_object().expect("an object").clone(),
+        );
+        client.send(Message::Request(request)).await.unwrap();
+        response_of(client.recv().await)
+    }
+
+    #[tokio::test]
+    async fn a_legacy_handshake_opens_the_session_for_list_and_call() {
+        use crate::protocol::legacy::{
+            InitializeParams, LEGACY_PROTOCOL_VERSION, initialized_notification,
+        };
+        use crate::protocol::types::Implementation;
+
+        let (mut client, server_conn) = pair();
+        let server = Arc::new(Server::new(vec![Arc::new(Echo)]).unwrap());
+        let handle = tokio::spawn(serve(server_conn, server));
+
+        let init = round_trip(
+            &mut client,
+            1,
+            "initialize",
+            serde_json::to_value(InitializeParams::new(Implementation::new("host", "1"))).unwrap(),
+        )
+        .await;
+        match init.outcome {
+            Outcome::Result(value) => {
+                assert_eq!(value["protocolVersion"], LEGACY_PROTOCOL_VERSION);
+                assert!(value.get("resultType").is_none());
+            }
+            other => panic!("expected an initialize result, got {other:?}"),
+        }
+
+        client
+            .send(Message::Notification(initialized_notification()))
+            .await
+            .unwrap();
+
+        let listed = round_trip(&mut client, 2, "tools/list", json!({})).await;
+        match listed.outcome {
+            Outcome::Result(value) => {
+                assert_eq!(value["tools"][0]["name"], "echo");
+                assert!(value.get("ttlMs").is_none());
+            }
+            other => panic!("expected a listing, got {other:?}"),
+        }
+
+        let called = round_trip(
+            &mut client,
+            3,
+            "tools/call",
+            json!({ "name": "echo", "arguments": { "text": "legacy hi" } }),
+        )
+        .await;
+        match called.outcome {
+            Outcome::Result(value) => {
+                assert_eq!(value["content"][0]["text"], "legacy hi");
+                assert!(value.get("resultType").is_none());
+            }
+            other => panic!("expected a call result, got {other:?}"),
+        }
+
+        drop(client);
+        handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn requests_before_initialize_are_rejected_but_ping_is_allowed() {
+        let (mut client, server_conn) = pair();
+        let server = Arc::new(Server::new(vec![Arc::new(Echo)]).unwrap());
+        let handle = tokio::spawn(serve(server_conn, server));
+
+        let ping = round_trip(&mut client, 1, "ping", json!({})).await;
+        assert!(matches!(ping.outcome, Outcome::Result(_)));
+
+        let early = round_trip(&mut client, 2, "tools/list", json!({})).await;
+        assert!(matches!(early.outcome, Outcome::Error(_)));
+
+        drop(client);
+        handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_requests_wait_for_the_initialized_notification() {
+        use crate::protocol::legacy::{InitializeParams, initialized_notification};
+        use crate::protocol::types::Implementation;
+
+        let (mut client, server_conn) = pair();
+        let server = Arc::new(Server::new(vec![Arc::new(Echo)]).unwrap());
+        let handle = tokio::spawn(serve(server_conn, server));
+
+        round_trip(
+            &mut client,
+            1,
+            "initialize",
+            serde_json::to_value(InitializeParams::new(Implementation::new("host", "1"))).unwrap(),
+        )
+        .await;
+
+        // Initialized has not arrived yet: the listing must be rejected.
+        let early = round_trip(&mut client, 2, "tools/list", json!({})).await;
+        assert!(matches!(early.outcome, Outcome::Error(_)));
+
+        client
+            .send(Message::Notification(initialized_notification()))
+            .await
+            .unwrap();
+        let listed = round_trip(&mut client, 3, "tools/list", json!({})).await;
+        assert!(matches!(listed.outcome, Outcome::Result(_)));
+
+        drop(client);
         handle.await.unwrap().unwrap();
     }
 }

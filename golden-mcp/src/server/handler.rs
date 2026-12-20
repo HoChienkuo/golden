@@ -18,7 +18,7 @@ use crate::protocol::mapping::{ToolFailure, classify_tool_error, tool_from_spec}
 use crate::protocol::types::{
     CacheHint, CallToolParams, CallToolResult, DiscoverResult, Implementation, ListToolsResult,
     METHOD_CALL_TOOL, METHOD_DISCOVER, METHOD_LIST_TOOLS, PROTOCOL_VERSION, PaginatedParams,
-    RequestMeta, RequestParams, ResultMeta, ServerCapabilities, ToolsCapability,
+    RequestMeta, RequestParams, ResultMeta, ServerCapabilities, Tool as WireTool, ToolsCapability,
 };
 use crate::tool::{Tool, ToolError, registered_tools};
 
@@ -143,16 +143,33 @@ impl Server {
         if let Err(error) = check_version(&params.meta) {
             return Response::error(id, error);
         }
+        let (tools, next_cursor) = match self.tool_page(params.cursor) {
+            Ok(page) => page,
+            Err(error) => return Response::error(id, error),
+        };
+        let mut result = ListToolsResult::new(tools, self.cache.clone());
+        result.fields.next_cursor = next_cursor;
+        result.meta = Some(self.result_meta());
+        respond(id, result)
+    }
+
+    /// The shared pagination core: one page of wire tools and the next cursor.
+    ///
+    /// Both the stateless and legacy listings use this, so cursor semantics and
+    /// ordering stay identical across protocol versions.
+    pub(crate) fn tool_page(
+        &self,
+        cursor: Option<String>,
+    ) -> Result<(Vec<WireTool>, Option<String>), RpcError> {
         let total = self.tools.len();
-        let start = match params.cursor {
+        let start = match cursor {
             None => 0,
             Some(cursor) => match cursor.parse::<usize>() {
                 Ok(start) if start <= total => start,
                 _ => {
-                    return Response::error(
-                        id,
-                        RpcError::invalid_params(format!("invalid cursor: {cursor}")),
-                    );
+                    return Err(RpcError::invalid_params(format!(
+                        "invalid cursor: {cursor}"
+                    )));
                 }
             },
         };
@@ -165,10 +182,7 @@ impl Server {
             .map(|tool| tool_from_spec(&tool.spec()))
             .collect();
         let next_cursor = (end < total).then(|| end.to_string());
-        let mut result = ListToolsResult::new(tools, self.cache.clone());
-        result.fields.next_cursor = next_cursor;
-        result.meta = Some(self.result_meta());
-        respond(id, result)
+        Ok((tools, next_cursor))
     }
 
     /// Invokes a tool, reporting tool failures in-band so the model can correct.
@@ -186,30 +200,46 @@ impl Server {
         if let Err(error) = check_version(&params.meta) {
             return Response::error(id, error);
         }
-        let Some(tool) = self.tools.get(&params.name) else {
-            return Response::error(
-                id,
-                RpcError::invalid_params(format!("unknown tool: {}", params.name)),
-            );
-        };
         let arguments = Value::Object(params.arguments.unwrap_or_default());
-        match tool.call(arguments).await {
-            Ok(text) => {
-                let mut result = CallToolResult::text(text);
+        match self.call_tool_inner(&params.name, arguments).await {
+            Ok(mut result) => {
                 result.meta = Some(self.result_meta());
                 respond(id, result)
             }
+            Err(error) => Response::error(id, error),
+        }
+    }
+
+    /// The shared invocation core: run a tool and classify its failure.
+    ///
+    /// Returns the result without `_meta`; the caller attaches version-specific
+    /// metadata. An unknown name is a protocol error; invalid arguments and
+    /// execution failures stay in-band with `isError` set.
+    pub(crate) async fn call_tool_inner(
+        &self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<CallToolResult, RpcError> {
+        let Some(tool) = self.tools.get(name) else {
+            return Err(RpcError::invalid_params(format!("unknown tool: {name}")));
+        };
+        match tool.call(arguments).await {
+            Ok(text) => Ok(CallToolResult::text(text)),
             Err(error) => match classify_tool_error(&error) {
-                ToolFailure::Protocol { code, message } => {
-                    Response::error(id, RpcError::new(code, message))
-                }
-                ToolFailure::InBand { message } => {
-                    let mut result = CallToolResult::error(message);
-                    result.meta = Some(self.result_meta());
-                    respond(id, result)
-                }
+                ToolFailure::Protocol { code, message } => Err(RpcError::new(code, message)),
+                ToolFailure::InBand { message } => Ok(CallToolResult::error(message)),
             },
         }
+    }
+
+    /// The server identity reported in results and `initialize`.
+    pub(crate) fn info(&self) -> &Implementation {
+        &self.info
+    }
+
+    /// Natural-language guidance, when configured.
+    pub(crate) fn instructions(&self) -> Option<&str> {
+        self.instructions.as_deref()
     }
 
     /// The result `_meta` identifying this server.
@@ -249,7 +279,7 @@ fn check_version(meta: &RequestMeta) -> Result<(), RpcError> {
 
 /// Serializes a result into a successful response, or an internal error if it
 /// cannot be encoded (which a well-formed result never should).
-fn respond<T: Serialize>(id: Id, result: T) -> Response {
+pub(crate) fn respond<T: Serialize>(id: Id, result: T) -> Response {
     match serde_json::to_value(result) {
         Ok(value) => Response::result(id, value),
         Err(error) => Response::error(id, RpcError::internal(error.to_string())),
