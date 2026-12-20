@@ -42,8 +42,10 @@ use axum::response::{IntoResponse, Response as HttpResponse, Sse, sse::Event};
 use axum::routing::post;
 use futures_util::stream;
 use serde_json::Value;
+use tokio::sync::mpsc;
 
 use super::Server;
+use super::progress::Reporter;
 use crate::protocol::headers::{HeaderParam, header_params, is_safe_integer};
 use crate::protocol::http::{
     HEADER_ACCEL_BUFFERING, HEADER_METHOD, HEADER_NAME, HEADER_PARAM_PREFIX,
@@ -53,10 +55,18 @@ use crate::protocol::jsonrpc::{
     HEADER_MISMATCH, METHOD_NOT_FOUND, Message, Outcome, PARSE_ERROR, Request, Response, RpcError,
     UNSUPPORTED_PROTOCOL_VERSION,
 };
-use crate::protocol::types::{META_PROTOCOL_VERSION, METHOD_CALL_TOOL, PROTOCOL_VERSION};
+use crate::protocol::types::{
+    META_PROTOCOL_VERSION, METHOD_CALL_TOOL, PROTOCOL_VERSION, ProgressToken,
+};
 
 /// The endpoint path a Streamable HTTP server exposes unless configured otherwise.
 const DEFAULT_PATH: &str = "/mcp";
+
+/// How many progress notifications may queue before a reporting tool waits.
+///
+/// Bounding the channel is the server's rate limit: a tool reporting in a tight
+/// loop is slowed to the pace the client reads at, instead of filling memory.
+const PROGRESS_BUFFER: usize = 32;
 
 /// How the HTTP endpoint behaves.
 ///
@@ -187,6 +197,15 @@ async fn handle_post(
         return json_error(StatusCode::BAD_REQUEST, error);
     }
 
+    // A reported call needs its notifications on the wire before the response,
+    // so the handling runs concurrently with the stream that carries them. Only
+    // a streaming transport can do this; over JSON there is nowhere to put them.
+    if state.config.streaming
+        && let Some(token) = progress_token(&request)
+    {
+        return reported_sse(&state.server, request, token);
+    }
+
     let response = state.server.handle(request).await;
     let status = status_for(&response);
     if state.config.streaming {
@@ -194,6 +213,60 @@ async fn handle_post(
     } else {
         json_response(status, &response)
     }
+}
+
+/// The progress token a `tools/call` asked to be reported under.
+fn progress_token(request: &Request) -> Option<ProgressToken> {
+    if request.method != METHOD_CALL_TOOL {
+        return None;
+    }
+    let params = request.params.as_ref()?;
+    let meta = params.get("_meta")?.as_object()?;
+    serde_json::from_value(meta.get("progressToken")?.clone()).ok()
+}
+
+/// Streams a call's progress notifications, then its response, then closes.
+///
+/// The response terminates the stream, as the specification asks. Status is 200:
+/// a failure is reported in the JSON-RPC body, which is only known once the call
+/// finishes, and SSE headers are already sent by then.
+fn reported_sse(server: &Arc<Server>, request: Request, token: ProgressToken) -> HttpResponse {
+    let (tx, rx) = mpsc::channel(PROGRESS_BUFFER);
+    let server = Arc::clone(server);
+    let handling = tokio::spawn(async move {
+        server
+            .handle_reported(request, Some(Reporter::new(token, tx)))
+            .await
+    });
+
+    // Progress first, then the response as the final event. Unfolding over the
+    // receiver keeps the order without buffering the whole call.
+    let events = stream::unfold((rx, Some(handling)), |(mut rx, mut handling)| async move {
+        match rx.recv().await {
+            Some(note) => Some((event_of(&note), (rx, handling))),
+            // The reporter dropped: the call is done, so emit its response.
+            None => {
+                let response = handling.take()?.await.ok()?;
+                Some((event_of(&response), (rx, None)))
+            }
+        }
+    });
+    (
+        StatusCode::OK,
+        [(HEADER_ACCEL_BUFFERING, "no")],
+        Sse::new(events),
+    )
+        .into_response()
+}
+
+/// Serializes one message as an SSE event, dropping it if it cannot encode.
+fn event_of<T: serde::Serialize>(message: &T) -> Result<Event, std::convert::Infallible> {
+    Ok(match serde_json::to_string(message) {
+        Ok(payload) => Event::default().data(payload),
+        // An unserializable message is skipped rather than ending the stream:
+        // the response still has to arrive.
+        Err(_) => Event::default().comment("unencodable message skipped"),
+    })
 }
 
 /// Rejects a browser origin that was not explicitly allowed.

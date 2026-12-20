@@ -12,15 +12,24 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use tokio::io::AsyncRead;
+use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
 
 use super::Server;
 use super::legacy::{self, Session};
+use super::progress::Reporter;
 use crate::Error;
-use crate::protocol::jsonrpc::{Id, Message};
+use crate::protocol::jsonrpc::{Id, Message, Request, Response};
 use crate::protocol::legacy::METHOD_PING;
 use crate::protocol::notifications::{CancelledParams, METHOD_CANCELLED};
-use crate::transport::{Connection, Frame};
+use crate::protocol::types::{METHOD_CALL_TOOL, ProgressToken};
+use crate::transport::{Connection, Frame, Sender};
+
+/// How many progress notifications may queue before a reporting tool waits.
+///
+/// Bounding the channel is the server's rate limit: a tool reporting in a tight
+/// loop is slowed to the pace the peer reads at, instead of filling memory.
+const PROGRESS_BUFFER: usize = 32;
 
 /// Serves `server` over `connection` until the peer closes the read half.
 ///
@@ -79,10 +88,7 @@ where
                         let key = id.clone();
                         let dialect = session;
                         let abort = tasks.spawn(async move {
-                            let response = match dialect {
-                                Session::Legacy => legacy::handle_legacy(&server, request).await,
-                                _ => server.handle(request).await,
-                            };
+                            let response = dispatch(&server, request, dialect, &sender).await;
                             let _ = sender.send(Message::Response(response)).await;
                             id
                         });
@@ -127,6 +133,63 @@ where
         }
     }
     Ok(())
+}
+
+/// Answers one request, forwarding any progress the tool reports first.
+///
+/// Progress is only possible for a `tools/call` whose `_meta` carried a token;
+/// every other request is answered directly. The notifications are written as
+/// they arrive and the response only afterwards, which is the order the protocol
+/// requires: progress must stop once the request completes.
+async fn dispatch(
+    server: &Arc<Server>,
+    request: Request,
+    dialect: Session,
+    sender: &Sender,
+) -> Response {
+    if dialect == Session::Legacy {
+        return legacy::handle_legacy(server, request).await;
+    }
+    let Some(token) = progress_token(&request) else {
+        return server.handle(request).await;
+    };
+
+    // Bounded so a tool reporting faster than the peer reads applies backpressure
+    // rather than growing an unbounded queue.
+    let (tx, mut rx) = mpsc::channel(PROGRESS_BUFFER);
+    let reporter = Reporter::new(token, tx);
+    let handling = server.handle_reported(request, Some(reporter));
+    tokio::pin!(handling);
+
+    loop {
+        tokio::select! {
+            // Bias toward draining: a notification already queued belongs before
+            // the response, and `select!` would otherwise pick at random.
+            biased;
+            note = rx.recv() => match note {
+                Some(note) => { let _ = sender.send(Message::Notification(note)).await; }
+                // The reporter is dropped when the call ends, closing the channel.
+                None => return handling.await,
+            },
+            response = &mut handling => {
+                // Flush whatever the call reported just before finishing.
+                while let Ok(note) = rx.try_recv() {
+                    let _ = sender.send(Message::Notification(note)).await;
+                }
+                return response;
+            }
+        }
+    }
+}
+
+/// The progress token a stateless `tools/call` asked to be reported under.
+fn progress_token(request: &Request) -> Option<ProgressToken> {
+    if request.method != METHOD_CALL_TOOL {
+        return None;
+    }
+    let params = request.params.as_ref()?;
+    let meta = params.get("_meta")?.as_object()?;
+    serde_json::from_value(meta.get("progressToken")?.clone()).ok()
 }
 
 impl Server {

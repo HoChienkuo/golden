@@ -49,7 +49,9 @@ pub const METHOD_LIST_TOOLS: &str = "tools/list";
 pub const METHOD_CALL_TOOL: &str = "tools/call";
 
 /// A progress token, echoing the opaque value the caller put in `_meta`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Hash` lets a client track which tokens belong to requests still in flight.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ProgressToken {
     /// A numeric token.

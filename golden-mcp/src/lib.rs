@@ -50,6 +50,9 @@ pub mod tool {
 
 pub use async_trait::async_trait;
 pub use error::Error;
+/// Reports progress on the tool call currently running, when the client asked.
+#[cfg(feature = "server")]
+pub use server::report_progress;
 pub use tool::{
     FromToolSpec, Tool, ToolAnnotations, ToolDefinition, ToolError, ToolSpec, input_schema,
     parse_arguments, registered_tools, render_tools, tool_specs,

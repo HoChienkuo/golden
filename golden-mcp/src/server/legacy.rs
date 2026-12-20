@@ -145,7 +145,7 @@ pub(crate) async fn handle_legacy(server: &Server, request: Request) -> Response
                 Err(error) => return Response::error(id, error),
             };
             let arguments = Value::Object(params.arguments.unwrap_or_default());
-            match server.call_tool_inner(&params.name, arguments).await {
+            match server.call_tool_inner(&params.name, arguments, None).await {
                 // `.fields` serializes exactly the legacy shape: content,
                 // optional structuredContent, and isError only when true.
                 Ok(result) => respond(id, result.fields),

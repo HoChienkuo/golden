@@ -6,8 +6,9 @@
 //! the specification requires of clients.
 //!
 //! SSE is parsed by [`eventsource_stream`], not hand-written framing. Request
-//! notifications that precede the final response are skipped — this client does
-//! not consume notifications yet.
+//! notifications that precede the final response — `notifications/progress` in
+//! particular — are delivered to the installed
+//! [`ProgressHandler`](crate::client::ProgressHandler); other notifications are skipped.
 //!
 //! Cancellation needs no message here: dropping the response stream *is* the
 //! signal, so a timed-out request simply stops being polled. `notifications/cancelled`
@@ -24,8 +25,8 @@
 //! ```
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use eventsource_stream::Eventsource;
@@ -35,6 +36,7 @@ use tokio::time::timeout;
 
 use super::Client;
 use super::exchange::Exchange;
+use super::progress::Progress;
 use crate::Error;
 use crate::async_trait;
 use crate::protocol::headers::{HeaderParam, header_params, is_safe_integer};
@@ -44,6 +46,7 @@ use crate::protocol::http::{
 };
 use crate::protocol::jsonrpc::{Id, Message, Notification, Outcome, Request, Response};
 use crate::protocol::legacy::LEGACY_PROTOCOL_VERSION;
+use crate::protocol::notifications::{METHOD_PROGRESS, ProgressParams};
 use crate::protocol::types::{META_PROTOCOL_VERSION, METHOD_CALL_TOOL, PROTOCOL_VERSION};
 
 /// Streamable HTTP: every message is a POST to one endpoint.
@@ -57,6 +60,8 @@ pub(crate) struct HttpExchange {
     /// first simply carries no parameter headers, since the annotations are only
     /// knowable from the advertisement.
     schemas: Mutex<BTreeMap<String, Value>>,
+    /// Where request-scoped progress goes, when a handler is installed.
+    progress: OnceLock<Arc<Progress>>,
 }
 
 impl Client {
@@ -86,6 +91,7 @@ impl Client {
             url: url.into(),
             next_id: AtomicI64::new(1),
             schemas: Mutex::new(BTreeMap::new()),
+            progress: OnceLock::new(),
         }))
     }
 }
@@ -132,6 +138,10 @@ impl Exchange for HttpExchange {
 
     fn remember_schema(&self, name: &str, schema: &Value) {
         self.lock().insert(name.to_owned(), schema.clone());
+    }
+
+    fn set_progress(&self, progress: Arc<Progress>) {
+        let _ = self.progress.set(progress);
     }
 }
 
@@ -304,17 +314,34 @@ impl HttpExchange {
             let Ok(message) = serde_json::from_str::<Message>(&event.data) else {
                 continue;
             };
-            if let Message::Response(parsed) = message {
-                if parsed.id.as_ref() != id {
-                    continue;
+            match message {
+                Message::Response(parsed) => {
+                    if parsed.id.as_ref() != id {
+                        continue;
+                    }
+                    return match parsed.outcome {
+                        Outcome::Result(value) => Ok(value),
+                        Outcome::Error(error) => Err(Error::from(error)),
+                    };
                 }
-                return match parsed.outcome {
-                    Outcome::Result(value) => Ok(value),
-                    Outcome::Error(error) => Err(Error::from(error)),
-                };
+                // Request-scoped notifications precede the response on this stream.
+                Message::Notification(note) => {
+                    if note.method != METHOD_PROGRESS {
+                        continue;
+                    }
+                    let Some(progress) = self.progress.get() else {
+                        continue;
+                    };
+                    let Some(params) = note.params else { continue };
+                    if let Ok(update) =
+                        serde_json::from_value::<ProgressParams>(Value::Object(params))
+                    {
+                        progress.deliver(update).await;
+                    }
+                }
+                // A server must not send requests on this stream.
+                Message::Request(_) => {}
             }
-            // Request-scoped notifications may precede the response; this client
-            // does not consume them yet.
         }
         Err(Error::TransportClosed)
     }
@@ -345,6 +372,7 @@ impl HttpExchange {
 #[cfg(all(test, feature = "http-server"))]
 mod integration {
     use super::*;
+    use crate::client::ProgressHandler;
     use crate::protocol::types::PROTOCOL_VERSION;
     use crate::server::http::{HttpConfig, router_with};
     use crate::server::{Server, http};
@@ -465,6 +493,7 @@ mod integration {
             url,
             next_id: AtomicI64::new(1),
             schemas: Mutex::new(BTreeMap::new()),
+            progress: OnceLock::new(),
         };
         let mut params = Map::new();
         params.insert(
@@ -1207,6 +1236,55 @@ mod integration {
             .with_timeout(Duration::from_millis(100));
         let error = client.discover().await.expect_err("no answer");
         assert!(matches!(error, Error::Timeout));
+        handle.abort();
+    }
+
+    /// Records progress updates, in arrival order.
+    struct Recorder(std::sync::Mutex<Vec<f64>>);
+
+    #[async_trait]
+    impl ProgressHandler for Recorder {
+        async fn progress(&self, update: &crate::protocol::notifications::ProgressParams) {
+            self.0.lock().unwrap().push(update.progress);
+        }
+    }
+
+    /// Reports two steps, then answers.
+    struct Steps;
+
+    #[async_trait]
+    impl Tool for Steps {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new("steps", "Reports progress.", json!({ "type": "object" }))
+        }
+
+        async fn call(&self, _args: Value) -> Result<String, ToolError> {
+            for done in 1..=2 {
+                crate::server::report_progress(done as f64, Some(2.0), Some("step")).await;
+            }
+            Ok("done".to_owned())
+        }
+    }
+
+    #[tokio::test]
+    async fn progress_arrives_over_the_sse_response_stream() {
+        let server = Server::new(vec![Arc::new(Steps) as Arc<dyn Tool>]).unwrap();
+        let (url, handle) = spawn_http(server, HttpConfig::new().with_streaming(true)).await;
+        let recorder = Arc::new(Recorder(std::sync::Mutex::new(Vec::new())));
+        let client = Arc::new(
+            Client::http(url)
+                .unwrap()
+                .with_progress(Arc::clone(&recorder) as Arc<dyn ProgressHandler>),
+        );
+
+        let result = client.call_tool("steps", json!({})).await.unwrap();
+        assert!(!result.fields.is_error);
+
+        assert_eq!(
+            recorder.0.lock().unwrap().clone(),
+            vec![1.0, 2.0],
+            "progress flows on the request's own SSE stream before the result"
+        );
         handle.abort();
     }
 }

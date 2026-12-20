@@ -16,8 +16,12 @@
 //! echoing the server's opaque state verbatim; each attempt is its own request
 //! with its own id, so the flow stays stateless.
 //!
-//! Server notifications are not consumed yet; subscription handling is future
-//! work.
+//! A call may report progress while it runs: with a [`ProgressHandler`]
+//! installed, each attempt advertises a fresh `progressToken` in its `_meta`
+//! and the transport delivers matching `notifications/progress` to the handler
+//! until the attempt completes.
+//!
+//! Other server notifications (subscriptions) are not consumed yet.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,6 +35,7 @@ use super::RemoteTool;
 use super::cache::{Cache, expiry};
 use super::elicitation::ElicitationHandler;
 use super::exchange::{Exchange, StdioExchange};
+use super::progress::{Progress, ProgressHandler};
 use crate::Error;
 #[cfg(feature = "http-client")]
 use crate::protocol::headers::header_params;
@@ -48,8 +53,8 @@ use crate::protocol::mrtr::{
 use crate::protocol::types::{
     CacheHint, CallToolParams, CallToolResult, DiscoverResult, ElicitationCapability,
     Implementation, ListToolsResult, METHOD_CALL_TOOL, METHOD_DISCOVER, METHOD_LIST_TOOLS,
-    PROTOCOL_VERSION, PaginatedParams, RequestMeta, RequestParams, ResultMeta, ResultType,
-    Tool as WireTool,
+    PROTOCOL_VERSION, PaginatedParams, ProgressToken, RequestMeta, RequestParams, ResultMeta,
+    ResultType, Tool as WireTool,
 };
 use crate::transport::Connection;
 
@@ -76,6 +81,29 @@ pub enum Mode {
     Legacy,
 }
 
+/// Retires a progress token when the attempt it guards leaves scope.
+///
+/// Held across the fallible send and decode, so any early return still marks
+/// the token inactive and a report arriving afterwards is dropped.
+struct TokenGuard<'a> {
+    sink: Option<&'a Progress>,
+    token: Option<&'a ProgressToken>,
+}
+
+impl<'a> TokenGuard<'a> {
+    fn new(sink: Option<&'a Progress>, token: Option<&'a ProgressToken>) -> Self {
+        Self { sink, token }
+    }
+}
+
+impl Drop for TokenGuard<'_> {
+    fn drop(&mut self) {
+        if let (Some(sink), Some(token)) = (self.sink, self.token) {
+            sink.finish(token);
+        }
+    }
+}
+
 /// The outcome of dialect resolution, cached for the connection's lifetime.
 struct Resolved {
     /// Whether requests use the legacy dialect (bare params, no `_meta`).
@@ -97,6 +125,8 @@ pub struct Client {
     info: Implementation,
     mode: Mode,
     elicitation: Option<Arc<dyn ElicitationHandler>>,
+    /// Where request-scoped progress goes, when a handler is installed.
+    progress: Option<Arc<Progress>>,
     resolved: OnceCell<Resolved>,
     /// The last tool listing, while its freshness hint holds.
     tools_cache: Cache<Vec<WireTool>>,
@@ -123,6 +153,7 @@ impl Client {
             info: Implementation::new("golden-mcp", env!("CARGO_PKG_VERSION")),
             mode: Mode::Auto,
             elicitation: None,
+            progress: None,
             resolved: OnceCell::new(),
             tools_cache: Cache::new(),
             discover_cache: Cache::new(),
@@ -155,6 +186,22 @@ impl Client {
     /// load shedding (state but no requests) is still retried.
     pub fn with_elicitation(mut self, handler: Arc<dyn ElicitationHandler>) -> Self {
         self.elicitation = Some(handler);
+        self
+    }
+
+    /// Reports progress on calls made through this client to `handler`.
+    ///
+    /// Installing a handler is what opts a call in: each attempt advertises a
+    /// `progressToken` in its `_meta`, and the server may then report against
+    /// it until that attempt completes. The token is unique to the attempt, so
+    /// a retried call (after `input_required`) reports under a fresh token and
+    /// the previous one stops being delivered. Without a handler no token is
+    /// sent and the server has nothing to report under. The legacy revision
+    /// has no `_meta`, so it carries no progress request.
+    pub fn with_progress(mut self, handler: Arc<dyn ProgressHandler>) -> Self {
+        let sink = Arc::new(Progress::new(handler));
+        self.exchange.set_progress(Arc::clone(&sink));
+        self.progress = Some(sink);
         self
     }
 
@@ -327,6 +374,17 @@ impl Client {
             };
             params.meta = self.meta();
             params.retry = retry.clone();
+            // Each attempt opts in under a fresh token; the guard retires it on
+            // every exit path, including early errors, so a late report is dropped.
+            let token = match &self.progress {
+                Some(sink) => {
+                    let token = sink.begin();
+                    params.meta.progress_token = Some(token.clone());
+                    Some(token)
+                }
+                None => None,
+            };
+            let _retire = TokenGuard::new(self.progress.as_deref(), token.as_ref());
             let value = match self.send_request(METHOD_CALL_TOOL, to_map(params)?).await {
                 Ok(value) => value,
                 // A header mismatch means the mirrored arguments disagreed with
@@ -1063,6 +1121,72 @@ mod integration {
             "still here"
         );
         drop(held);
+        drop(client);
+        handle.await.unwrap().unwrap();
+    }
+
+    /// Records the progress updates the client delivers, in arrival order.
+    struct Recorder(std::sync::Mutex<Vec<(f64, Option<String>)>>);
+
+    #[async_trait]
+    impl ProgressHandler for Recorder {
+        async fn progress(&self, update: &crate::protocol::notifications::ProgressParams) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((update.progress, update.message.clone()));
+        }
+    }
+
+    /// Reports three ordered steps, then answers.
+    struct Steps;
+
+    #[async_trait]
+    impl Tool for Steps {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new("steps", "Reports progress.", json!({ "type": "object" }))
+        }
+
+        async fn call(&self, _args: Value) -> Result<String, ToolError> {
+            for done in 1..=3 {
+                crate::server::report_progress(done as f64, Some(3.0), Some("step")).await;
+            }
+            Ok("done".to_owned())
+        }
+    }
+
+    #[tokio::test]
+    async fn progress_reaches_the_handler_over_stdio() {
+        let recorder = Arc::new(Recorder(std::sync::Mutex::new(Vec::new())));
+        let handler = Arc::clone(&recorder) as Arc<dyn ProgressHandler>;
+        let server = Server::new(vec![Arc::new(Steps) as Arc<dyn Tool>]).unwrap();
+        let (client, handle) = connected_builder(server, |client| client.with_progress(handler));
+
+        client.call_tool("steps", json!({})).await.unwrap();
+
+        let seen = recorder.0.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![
+                (1.0, Some("step".to_owned())),
+                (2.0, Some("step".to_owned())),
+                (3.0, Some("step".to_owned())),
+            ]
+        );
+        drop(client);
+        handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_handler_means_no_progress_is_reported() {
+        // `Steps` reports unconditionally; without a handler installed the
+        // client sends no token, so the server has nothing to report under and
+        // the call still completes.
+        let server = Server::new(vec![Arc::new(Steps) as Arc<dyn Tool>]).unwrap();
+        let (client, handle) = connected(server);
+        let result = client.call_tool("steps", json!({})).await.unwrap();
+        assert_eq!(result.fields.content.len(), 1);
+        assert!(!result.fields.is_error);
         drop(client);
         handle.await.unwrap().unwrap();
     }

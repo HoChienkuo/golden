@@ -11,6 +11,10 @@
 //! `input_required` flow are not produced yet; unknown methods are reported as
 //! not found.
 //!
+//! A tool may report progress on a call whose request carried a `progressToken`
+//! by awaiting [`report_progress`]; the transports carry
+//! those notifications before the response.
+//!
 //! ```ignore
 //! use std::sync::Arc;
 //! use golden_mcp::server::{Server, serve};
@@ -27,7 +31,9 @@ mod handler;
 #[cfg(feature = "http-server")]
 pub mod http;
 mod legacy;
+mod progress;
 mod run;
 
 pub use handler::Server;
+pub use progress::report_progress;
 pub use run::serve;

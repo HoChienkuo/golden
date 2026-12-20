@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use super::progress::{self, Reporter};
 use crate::protocol::jsonrpc::{Id, Request, Response, RpcError};
 use crate::protocol::mapping::{ToolFailure, classify_tool_error, tool_from_spec};
 use crate::protocol::types::{
@@ -101,10 +102,22 @@ impl Server {
     /// Unknown methods get [`METHOD_NOT_FOUND`](crate::protocol::jsonrpc::METHOD_NOT_FOUND);
     /// the response always echoes the request's id.
     pub async fn handle(&self, request: Request) -> Response {
+        self.handle_reported(request, None).await
+    }
+
+    /// Answers one request, installing `reporter` for the duration of a call.
+    ///
+    /// Transports that can carry notifications pass a reporter so the tool body
+    /// can report progress; everything else about dispatch is unchanged.
+    pub(crate) async fn handle_reported(
+        &self,
+        request: Request,
+        reporter: Option<Reporter>,
+    ) -> Response {
         match request.method.as_str() {
             METHOD_DISCOVER => self.discover(&request),
             METHOD_LIST_TOOLS => self.list_tools(&request),
-            METHOD_CALL_TOOL => self.call_tool(&request).await,
+            METHOD_CALL_TOOL => self.call_tool(&request, reporter).await,
             other => Response::error(request.id.clone(), RpcError::method_not_found(other)),
         }
     }
@@ -191,7 +204,7 @@ impl Server {
     /// invalid arguments and execution failures stay inside the result with
     /// `isError` set. The multi round-trip `input_required` flow is not produced
     /// here yet, so retry fields on the request are ignored.
-    async fn call_tool(&self, request: &Request) -> Response {
+    async fn call_tool(&self, request: &Request, reporter: Option<Reporter>) -> Response {
         let id = request.id.clone();
         let params: CallToolParams = match parse_params(request) {
             Ok(params) => params,
@@ -201,7 +214,10 @@ impl Server {
             return Response::error(id, error);
         }
         let arguments = Value::Object(params.arguments.unwrap_or_default());
-        match self.call_tool_inner(&params.name, arguments).await {
+        match self
+            .call_tool_inner(&params.name, arguments, reporter)
+            .await
+        {
             Ok(mut result) => {
                 result.meta = Some(self.result_meta());
                 respond(id, result)
@@ -215,15 +231,25 @@ impl Server {
     /// Returns the result without `_meta`; the caller attaches version-specific
     /// metadata. An unknown name is a protocol error; invalid arguments and
     /// execution failures stay in-band with `isError` set.
+    ///
+    /// A transport that can carry notifications passes a `reporter`, which is
+    /// installed for the duration of the call so the tool body can reach it
+    /// through [`report_progress`](crate::report_progress). Without one the tool
+    /// runs unscoped and its reports go nowhere.
     pub(crate) async fn call_tool_inner(
         &self,
         name: &str,
         arguments: Value,
+        reporter: Option<Reporter>,
     ) -> Result<CallToolResult, RpcError> {
         let Some(tool) = self.tools.get(name) else {
             return Err(RpcError::invalid_params(format!("unknown tool: {name}")));
         };
-        match tool.call(arguments).await {
+        let outcome = match reporter {
+            Some(reporter) => progress::scoped(reporter, tool.call(arguments)).await,
+            None => tool.call(arguments).await,
+        };
+        match outcome {
             Ok(text) => Ok(CallToolResult::text(text)),
             Err(error) => match classify_tool_error(&error) {
                 ToolFailure::Protocol { code, message } => Err(RpcError::new(code, message)),

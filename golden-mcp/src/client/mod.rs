@@ -25,8 +25,14 @@
 //! are never cached. [`Client::invalidate_cache`](crate::client::Client::invalidate_cache)
 //! discards both listings early.
 //!
-//! Only discovery/handshake, `tools/list` and `tools/call` are issued; server
-//! notifications are not consumed yet.
+//! Request-scoped progress notifications are delivered to a
+//! [`ProgressHandler`](crate::client::ProgressHandler) installed with
+//! [`Client::with_progress`](crate::client::Client::with_progress): each call
+//! attempt advertises a `progressToken` and the server may report against it
+//! until that attempt completes. Without a handler no token is sent.
+//!
+//! Only discovery/handshake, `tools/list` and `tools/call` are issued; other
+//! server notifications (subscriptions) are not consumed yet.
 //!
 //! ```ignore
 //! use golden_mcp::client::StdioClient;
@@ -49,11 +55,13 @@ mod exchange;
 /// The Streamable HTTP client transport, when `http-client` is enabled.
 #[cfg(feature = "http-client")]
 mod http;
+mod progress;
 mod remote_tool;
 mod request;
 mod stdio;
 
 pub use elicitation::ElicitationHandler;
+pub use progress::ProgressHandler;
 pub use remote_tool::RemoteTool;
 pub use request::{Client, Mode};
 pub use stdio::StdioClient;

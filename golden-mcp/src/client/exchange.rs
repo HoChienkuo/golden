@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -19,10 +19,11 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use super::progress::Progress;
 use crate::Error;
 use crate::async_trait;
 use crate::protocol::jsonrpc::{Id, Message, Notification, Outcome, Request};
-use crate::protocol::notifications::CancelledParams;
+use crate::protocol::notifications::{CancelledParams, METHOD_PROGRESS, ProgressParams};
 use crate::transport::{Connection, Frame, Sender};
 
 /// How one request/notification pair reaches the peer.
@@ -56,10 +57,20 @@ pub(crate) trait Exchange: Send + Sync {
     /// `inputSchema`, which arrives with the listing rather than the call. Stdio
     /// has no use for it and drops it.
     fn remember_schema(&self, _name: &str, _schema: &Value) {}
+
+    /// Installs the sink that progress notifications are delivered to.
+    ///
+    /// Called once when a [`ProgressHandler`](crate::client::ProgressHandler) is attached,
+    /// before any request is sent. A transport that cannot carry notifications
+    /// leaves this unimplemented and simply never delivers.
+    fn set_progress(&self, _progress: Arc<Progress>) {}
 }
 
 /// The waiters for in-flight stdio requests, keyed by the id the response echoes.
 type Pending = Arc<Mutex<HashMap<Id, oneshot::Sender<Result<Value, Error>>>>>;
+
+/// The progress sink, installed after the read loop is already running.
+type ProgressCell = Arc<OnceLock<Arc<Progress>>>;
 
 /// Stdio: one connection, a background read loop, ids correlating responses.
 pub(crate) struct StdioExchange {
@@ -67,6 +78,9 @@ pub(crate) struct StdioExchange {
     pending: Pending,
     next_id: AtomicI64,
     reader: Option<JoinHandle<()>>,
+    /// Where progress goes, shared with the read loop. Set once, before any
+    /// request carries a token, so the loop never sees a half-installed sink.
+    progress: Arc<OnceLock<Arc<Progress>>>,
 }
 
 impl StdioExchange {
@@ -79,12 +93,18 @@ impl StdioExchange {
     {
         let sender = connection.sender();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-        let reader = tokio::spawn(read_loop(connection, Arc::clone(&pending)));
+        let progress = Arc::new(OnceLock::new());
+        let reader = tokio::spawn(read_loop(
+            connection,
+            Arc::clone(&pending),
+            Arc::clone(&progress),
+        ));
         Self {
             sender,
             pending,
             next_id: AtomicI64::new(1),
             reader: Some(reader),
+            progress,
         }
     }
 
@@ -133,6 +153,12 @@ impl Exchange for StdioExchange {
     async fn notify(&self, notification: Notification) -> Result<(), Error> {
         self.sender.send(Message::Notification(notification)).await
     }
+
+    fn set_progress(&self, progress: Arc<Progress>) {
+        // A second handler would be a builder called twice; the first wins, which
+        // matches the read loop already holding this cell.
+        let _ = self.progress.set(progress);
+    }
 }
 
 impl Drop for StdioExchange {
@@ -144,27 +170,44 @@ impl Drop for StdioExchange {
 }
 
 /// Routes responses to their waiters until EOF, then fails whatever is left.
-async fn read_loop<R>(mut connection: Connection<R>, pending: Pending)
+///
+/// Progress notifications are delivered as they arrive; every other notification,
+/// server-sent request (forbidden) and undecodable line is ignored.
+async fn read_loop<R>(mut connection: Connection<R>, pending: Pending, progress: ProgressCell)
 where
     R: AsyncRead + Unpin,
 {
     while let Some(frame) = connection.recv().await {
-        if let Frame::Message(Message::Response(response)) = frame {
-            let Some(id) = response.id else { continue };
-            let waiter = pending
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&id);
-            if let Some(waiter) = waiter {
-                let outcome = match response.outcome {
-                    Outcome::Result(value) => Ok(value),
-                    Outcome::Error(error) => Err(Error::from(error)),
-                };
-                let _ = waiter.send(outcome);
+        match frame {
+            Frame::Message(Message::Response(response)) => {
+                let Some(id) = response.id else { continue };
+                let waiter = pending
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&id);
+                if let Some(waiter) = waiter {
+                    let outcome = match response.outcome {
+                        Outcome::Result(value) => Ok(value),
+                        Outcome::Error(error) => Err(Error::from(error)),
+                    };
+                    let _ = waiter.send(outcome);
+                }
             }
+            Frame::Message(Message::Notification(note)) => {
+                if note.method != METHOD_PROGRESS {
+                    continue;
+                }
+                let Some(progress) = progress.get() else {
+                    continue;
+                };
+                let Some(params) = note.params else { continue };
+                if let Ok(update) = serde_json::from_value::<ProgressParams>(Value::Object(params))
+                {
+                    progress.deliver(update).await;
+                }
+            }
+            _ => {}
         }
-        // Notifications, server-sent requests (forbidden) and undecodable lines
-        // are ignored: this client only consumes responses for now.
     }
 
     let mut pending = pending
