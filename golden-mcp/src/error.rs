@@ -53,6 +53,16 @@ pub enum Error {
     #[error("transport closed")]
     TransportClosed,
 
+    /// A message was sent in a direction the MCP stdio profile forbids:
+    /// clients must not send responses, servers must not send requests.
+    #[error("a {role} cannot send a {kind}")]
+    Direction {
+        /// The local endpoint's role, `"client"` or `"server"`.
+        role: &'static str,
+        /// The kind of message that was rejected.
+        kind: &'static str,
+    },
+
     /// A tool could not be resolved or executed.
     #[error("{0}")]
     Tool(#[from] ToolError),

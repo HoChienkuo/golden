@@ -30,6 +30,7 @@ extern crate self as golden_mcp;
 
 mod error;
 pub mod protocol;
+pub mod transport;
 
 /// The tool contract, re-exported from the kernel's `tool` domain.
 pub mod tool {
