@@ -6,7 +6,8 @@ publish = false
 
 [dependencies]
 golden-agent = { path = "../../golden-agent" }
-golden-mcp = { path = "../../golden-mcp" }
+golden-boot = { path = "../../golden-boot" }
+golden-mcp = { path = "../../golden-mcp", features = ["http"] }
 
 tokio = { workspace = true }
 serde_json.workspace = true
@@ -18,3 +19,7 @@ path = "src/main.rs"
 [[bin]]
 name = "mcp-weather-server"
 path = "src/server.rs"
+
+[[bin]]
+name = "mcp-weather-http"
+path = "src/http_server.rs"

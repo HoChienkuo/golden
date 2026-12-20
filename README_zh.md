@@ -15,7 +15,7 @@ Golden 让你用带注解的 `async fn` 声明 HTTP 处理器与 LLM 工具；�
 | [`golden-macros`](./golden-macros) | GoldenBoot 与 GoldenAgent 背后的过程宏。 |
 | [`golden-agent`](./golden-agent) | Agent 框架：`#[tool]` 声明、ReAct Agent 循环，以及聊天模型（OpenAI、DeepSeek、Anthropic、llama.cpp、Ollama）。 |
 | [`golden-tools`](./golden-tools) | 面向 Agent 的可选内置工具：限定在 workspace 内的文件系统与终端、HTTP 抓取，以及文档读取（PDF、Office、CSV）。 |
-| [`golden-mcp`](./golden-mcp) | Model Context Protocol（MCP）支持：通过 stdio 把已注册工具暴露给 MCP 宿主，并把远端 MCP 工具接入 Agent。 |
+| [`golden-mcp`](./golden-mcp) | Model Context Protocol（MCP）支持：通过 stdio 或 Streamable HTTP 把已注册工具暴露给 MCP 宿主，并把远端 MCP 工具接入 Agent。 |
 
 ## 快速开始
 
@@ -66,7 +66,7 @@ async fn get_weather(city: String) -> String {
 - [`examples/hello-world`](./examples/hello-world) — 一个最小的 GoldenBoot 应用。
 - [`examples/article-server`](./examples/article-server) — 一个基于 SQLite 的文章 CRUD 服务。
 - [`golden-agent/examples`](./golden-agent/examples) — Agent 循环、手工工具循环、聊天补全与流式。
-- [`examples/agent-with-mcp`](./examples/agent-with-mcp) — Agent 通过 stdio 调用独立 MCP 服务进程提供的工具。
+- [`examples/agent-with-mcp`](./examples/agent-with-mcp) — Agent 通过 stdio 或 Streamable HTTP 调用独立 MCP 服务提供的工具。
 
 ## 许可证
 

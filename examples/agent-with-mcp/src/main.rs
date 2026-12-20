@@ -1,39 +1,52 @@
 //! An agent whose tools come from a remote MCP server instead of this process.
 //!
-//! The sibling `mcp-weather-server` binary is spawned over stdio; its tools are
-//! listed, wrapped as kernel `Tool` values, and handed to the agent exactly like
-//! locally registered ones. No adapter code sits between MCP and the agent loop.
+//! By default the sibling `mcp-weather-server` binary is spawned over stdio; set
+//! `MCP_HTTP_URL` (e.g. `http://127.0.0.1:8090/mcp`, served by `mcp-weather-http`)
+//! to consume the same tools over Streamable HTTP instead. Either way the tools
+//! are listed, wrapped as kernel `Tool` values, and handed to the agent exactly
+//! like locally registered ones. No adapter code sits between MCP and the agent.
 //!
 //! Set `DEEPSEEK_API_KEY` to run the agent. Without it the example still lists
 //! and calls the remote tools directly, so the MCP half is observable on its own.
 
 use golden_agent::{Agent, ChatRequest, DeepSeekLlm, DeepSeekModel, Message, ToolSet};
-use golden_mcp::client::StdioClient;
+use golden_mcp::client::{Client, StdioClient};
 use golden_mcp::tool::Tool;
 use serde_json::json;
+use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Both binaries build into the same target directory, so the server sits
-    // next to this executable. Override with MCP_SERVER to use another one.
-    let server = match std::env::var("MCP_SERVER") {
-        Ok(command) => {
-            let mut parts = command.split_whitespace();
-            let program = parts.next().ok_or("MCP_SERVER is empty")?;
-            StdioClient::spawn(program, parts.collect::<Vec<_>>())?
-        }
+    // HTTP when MCP_HTTP_URL is set; otherwise spawn the stdio sibling. The stdio
+    // child is kept in `stdio_guard` so it can be shut down gracefully at the end.
+    let mut stdio_guard: Option<StdioClient> = None;
+    let client: Arc<Client> = match std::env::var("MCP_HTTP_URL") {
+        Ok(url) => Arc::new(Client::http(url)?),
         Err(_) => {
-            let mut path = std::env::current_exe()?;
-            path.pop();
-            path.push(format!(
-                "mcp-weather-server{}",
-                std::env::consts::EXE_SUFFIX
-            ));
-            StdioClient::spawn(path, Vec::<String>::new())?
+            // Both binaries build into the same target directory, so the server
+            // sits next to this executable. Override with MCP_SERVER to use another.
+            let server = match std::env::var("MCP_SERVER") {
+                Ok(command) => {
+                    let mut parts = command.split_whitespace();
+                    let program = parts.next().ok_or("MCP_SERVER is empty")?;
+                    StdioClient::spawn(program, parts.collect::<Vec<_>>())?
+                }
+                Err(_) => {
+                    let mut path = std::env::current_exe()?;
+                    path.pop();
+                    path.push(format!(
+                        "mcp-weather-server{}",
+                        std::env::consts::EXE_SUFFIX
+                    ));
+                    StdioClient::spawn(path, Vec::<String>::new())?
+                }
+            };
+            let client = server.client().clone();
+            stdio_guard = Some(server);
+            client
         }
     };
 
-    let client = server.client().clone();
     let discovered = client.discover().await?;
     println!(
         "server versions: {:?}",
@@ -79,8 +92,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         drop(tools);
     }
 
-    // Every `Arc<Client>` must be gone for the child to see stdin EOF.
+    // Every `Arc<Client>` must be gone for the stdio child to see stdin EOF.
     drop(client);
-    server.shutdown().await?;
+    if let Some(server) = stdio_guard {
+        server.shutdown().await?;
+    }
     Ok(())
 }

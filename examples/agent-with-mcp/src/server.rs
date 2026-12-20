@@ -3,27 +3,11 @@
 //! Run it directly to talk MCP over stdin/stdout, or let `agent-with-mcp` spawn
 //! it. Diagnostics go to stderr, which is never protocol traffic.
 
+// Linking the shared tools module registers its `#[tool]` entries with inventory.
+#[allow(unused_imports)]
+use agent_with_mcp::tools as _;
 use golden_mcp::server::Server;
-use golden_mcp::tool;
 use golden_mcp::transport::stdio_server;
-
-/// Get the current weather for a city, in the given unit.
-#[tool]
-async fn get_weather(
-    #[param(description = "City name, e.g. Beijing")] city: String,
-    #[param(description = "Temperature unit: celsius or fahrenheit")] unit: Option<String>,
-) -> String {
-    let unit = unit.unwrap_or_else(|| "celsius".to_string());
-    format!("The weather in {city} is 20 degrees {unit}")
-}
-
-/// Convert degrees Celsius to Fahrenheit.
-#[tool]
-async fn to_fahrenheit(
-    #[param(description = "Temperature in degrees Celsius")] celsius: f64,
-) -> String {
-    format!("{} °F", celsius * 1.8 + 32.0)
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
