@@ -16,6 +16,7 @@ register them statically, and the runtime takes care of the wiring.
 | [`golden-macros`](./golden-macros) | Procedural macros backing GoldenBoot and GoldenAgent. |
 | [`golden-agent`](./golden-agent) | Agent framework: `#[tool]` declaration, a ReAct agent loop, and chat models (OpenAI, DeepSeek, Anthropic, llama.cpp, Ollama). |
 | [`golden-tools`](./golden-tools) | Optional built-in tools for agents: workspace-scoped filesystem and terminal, HTTP fetch, and document readers (PDF, Office, CSV). |
+| [`golden-mcp`](./golden-mcp) | Model Context Protocol (MCP): expose registered tools to MCP hosts over stdio, and consume remote MCP tools as agent tools. |
 
 ## Getting started
 
@@ -68,6 +69,7 @@ See the [golden-agent README](./golden-agent/README.md) for the full quick start
 - [`examples/hello-world`](./examples/hello-world) — a minimal GoldenBoot application.
 - [`examples/article-server`](./examples/article-server) — a SQLite-backed article CRUD server.
 - [`golden-agent/examples`](./golden-agent/examples) — the ReAct agent, a hand-rolled tool loop, chat completion, and streaming.
+- [`examples/agent-with-mcp`](./examples/agent-with-mcp) — an agent calling tools served by a separate MCP server process over stdio.
 
 ## License
 
