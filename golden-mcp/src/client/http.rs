@@ -1005,6 +1005,147 @@ mod integration {
         handle.abort();
     }
 
+    /// A re-list triggered by a header mismatch must replace the cached listing,
+    /// not leave the disproved one to expire. Otherwise the next `tools()` would
+    /// hand back the very schema the server just rejected.
+    #[tokio::test]
+    async fn a_mismatch_re_list_replaces_the_cached_listing() {
+        use crate::protocol::jsonrpc::HEADER_MISMATCH;
+        use crate::protocol::types::{
+            CacheHint, CallToolResult, DiscoverResult, ServerCapabilities,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let lists = Arc::new(AtomicUsize::new(0));
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post({
+                let calls = Arc::clone(&calls);
+                let lists = Arc::clone(&lists);
+                move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                    let calls = Arc::clone(&calls);
+                    let lists = Arc::clone(&lists);
+                    async move {
+                        let value: Value = serde_json::from_slice(&body).unwrap();
+                        let id = value["id"].clone();
+                        match value["method"].as_str().unwrap_or("") {
+                            "server/discover" => {
+                                let result = serde_json::to_value(DiscoverResult::new(
+                                    vec![PROTOCOL_VERSION.to_owned()],
+                                    ServerCapabilities::default(),
+                                    // A long hint: without an explicit replacement
+                                    // the stale listing would survive the retry.
+                                    CacheHint {
+                                        ttl_ms: 60_000,
+                                        cache_scope: crate::protocol::types::CacheScope::Public,
+                                    },
+                                ))
+                                .unwrap();
+                                axum::Json(json!({
+                                    "jsonrpc": "2.0", "id": id, "result": result
+                                }))
+                            }
+                            "tools/list" => {
+                                let listed = lists.fetch_add(1, Ordering::SeqCst);
+                                // The first listing designates nothing; later ones
+                                // designate `region`, and say so for a long time.
+                                let properties = if listed == 0 {
+                                    json!({ "query": { "type": "string" } })
+                                } else {
+                                    json!({
+                                        "query": { "type": "string" },
+                                        "region": {
+                                            "type": "string", "x-mcp-header": "Region"
+                                        }
+                                    })
+                                };
+                                axum::Json(json!({
+                                    "jsonrpc": "2.0", "id": id,
+                                    "result": {
+                                        "ttlMs": 60_000,
+                                        "cacheScope": "public",
+                                        "tools": [{
+                                            "name": "execute_sql",
+                                            "description": "Run a query.",
+                                            "inputSchema": {
+                                                "type": "object", "properties": properties
+                                            }
+                                        }]
+                                    }
+                                }))
+                            }
+                            "tools/call" => {
+                                let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                                // What matters is the header, not the body: the body
+                                // always carries `region` here.
+                                let mirrored = headers.get("mcp-param-region").is_some();
+                                // Reject while the client still mirrors nothing.
+                                if attempt == 0 && !mirrored {
+                                    axum::Json(json!({
+                                        "jsonrpc": "2.0", "id": id,
+                                        "error": {
+                                            "code": HEADER_MISMATCH,
+                                            "message": "required header `mcp-param-region` is missing"
+                                        }
+                                    }))
+                                } else {
+                                    let result =
+                                        serde_json::to_value(CallToolResult::text("rows")).unwrap();
+                                    axum::Json(json!({
+                                        "jsonrpc": "2.0", "id": id, "result": result
+                                    }))
+                                }
+                            }
+                            other => panic!("unexpected method: {other}"),
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = Arc::new(Client::http(format!("http://{address}/mcp")).unwrap());
+        let tools = client.tools().await.unwrap();
+        let arguments = json!({ "region": "us-west1", "query": "SELECT 1" });
+        assert_eq!(tools[0].call(arguments.clone()).await.unwrap(), "rows");
+
+        // The listing was fetched twice: once initially, once for the re-list.
+        assert_eq!(lists.load(Ordering::SeqCst), 2);
+        // A fresh `tools()` is served from the replaced cache, so the spec it
+        // hands out must describe the *new* schema. Asserting on the schema is
+        // what pins this down: mirroring reads a separate schema store, so a
+        // successful call alone would not notice a stale listing.
+        let refreshed = client.tools().await.unwrap();
+        assert!(
+            refreshed[0].spec().input_schema["properties"]["region"]["x-mcp-header"]
+                == json!("Region"),
+            "the cached listing was replaced, not left stale"
+        );
+        assert_eq!(refreshed[0].call(arguments).await.unwrap(), "rows");
+        assert_eq!(
+            lists.load(Ordering::SeqCst),
+            2,
+            "the replaced listing was served from cache"
+        );
+        // Three POSTs in total: the rejected first attempt, its successful retry,
+        // and the second call — which needed no retry of its own.
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "the second call needed no retry"
+        );
+
+        drop(refreshed);
+        drop(tools);
+        drop(client);
+        handle.abort();
+    }
+
     #[tokio::test]
     async fn an_invalid_annotation_excludes_only_that_tool() {
         let server = Server::new(vec![

@@ -20,6 +20,11 @@
 //! state. Without a handler no elicitation capability is declared, and a server
 //! that asks anyway is a protocol error.
 //!
+//! Discovery and tool listings are cached for as long as the server's `ttlMs`
+//! hint keeps them fresh, so a repeated read costs no round trip. Call results
+//! are never cached. [`Client::invalidate_cache`](crate::client::Client::invalidate_cache)
+//! discards both listings early.
+//!
 //! Only discovery/handshake, `tools/list` and `tools/call` are issued; server
 //! notifications are not consumed yet.
 //!
@@ -38,6 +43,7 @@
 //! # }
 //! ```
 
+mod cache;
 mod elicitation;
 mod exchange;
 /// The Streamable HTTP client transport, when `http-client` is enabled.

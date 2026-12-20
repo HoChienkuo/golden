@@ -459,7 +459,7 @@ pub type DiscoverParams = RequestParams;
 pub struct DiscoverFields {
     /// How many milliseconds this advertisement stays fresh. Absent in results
     /// from pre-2026-07-28 servers, which carry no cache hints.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_ttl")]
     pub ttl_ms: u64,
     /// Who may cache this advertisement.
     #[serde(default = "default_cache_scope")]
@@ -534,7 +534,7 @@ impl Default for PaginatedParams {
 pub struct ListToolsFields {
     /// How many milliseconds this listing stays fresh. Absent in results from
     /// pre-2026-07-28 servers, which carry no cache hints.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_ttl")]
     pub ttl_ms: u64,
     /// Who may cache this listing.
     #[serde(default = "default_cache_scope")]
@@ -839,6 +839,19 @@ fn default_cache_scope() -> CacheScope {
     CacheScope::Private
 }
 
+/// Reads `ttlMs`, treating a negative hint as immediately stale.
+///
+/// A server must not send one, but the specification asks a client to ignore it
+/// rather than fail. Decoding straight into `u64` would reject the whole result,
+/// turning one malformed hint into an unusable tool listing.
+fn deserialize_ttl<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let hint = i64::deserialize(deserializer)?;
+    Ok(u64::try_from(hint).unwrap_or(0))
+}
+
 /// Whether a field holding an optional JSON value should be left off the wire.
 ///
 /// Only `None` is omitted. `Some(Value::Null)` is a meaningful structured result
@@ -1108,6 +1121,22 @@ mod tests {
         let parsed: CallToolResult = serde_json::from_value(call).unwrap();
         assert!(!parsed.fields.is_error);
         assert_eq!(parsed.fields.content[0].as_text(), Some("ok"));
+    }
+
+    #[test]
+    fn a_negative_ttl_is_read_as_stale_rather_than_rejected() {
+        // A server must not send one, but ignoring it keeps the listing usable.
+        let list = json!({ "tools": [], "ttlMs": -1 });
+        let parsed: ListToolsResult = serde_json::from_value(list).unwrap();
+        assert_eq!(parsed.fields.ttl_ms, 0);
+
+        let discover = json!({
+            "supportedVersions": [PROTOCOL_VERSION],
+            "capabilities": {},
+            "ttlMs": -500,
+        });
+        let parsed: DiscoverResult = serde_json::from_value(discover).unwrap();
+        assert_eq!(parsed.fields.ttl_ms, 0);
     }
 
     #[test]

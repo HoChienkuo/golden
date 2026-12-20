@@ -20,7 +20,7 @@
 //! work.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -28,6 +28,7 @@ use tokio::io::AsyncRead;
 use tokio::sync::OnceCell;
 
 use super::RemoteTool;
+use super::cache::{Cache, expiry};
 use super::elicitation::ElicitationHandler;
 use super::exchange::{Exchange, StdioExchange};
 use crate::Error;
@@ -48,6 +49,7 @@ use crate::protocol::types::{
     CacheHint, CallToolParams, CallToolResult, DiscoverResult, ElicitationCapability,
     Implementation, ListToolsResult, METHOD_CALL_TOOL, METHOD_DISCOVER, METHOD_LIST_TOOLS,
     PROTOCOL_VERSION, PaginatedParams, RequestMeta, RequestParams, ResultMeta, ResultType,
+    Tool as WireTool,
 };
 use crate::transport::Connection;
 
@@ -96,6 +98,10 @@ pub struct Client {
     mode: Mode,
     elicitation: Option<Arc<dyn ElicitationHandler>>,
     resolved: OnceCell<Resolved>,
+    /// The last tool listing, while its freshness hint holds.
+    tools_cache: Cache<Vec<WireTool>>,
+    /// The last discovery answer, while its freshness hint holds.
+    discover_cache: Cache<DiscoverResult>,
 }
 
 impl Client {
@@ -118,6 +124,8 @@ impl Client {
             mode: Mode::Auto,
             elicitation: None,
             resolved: OnceCell::new(),
+            tools_cache: Cache::new(),
+            discover_cache: Cache::new(),
         }
     }
 
@@ -150,10 +158,22 @@ impl Client {
         self
     }
 
+    /// Discards the cached discovery and tool listings.
+    ///
+    /// Both are otherwise reused until the server's `ttlMs` hint runs out. Call
+    /// this when there is reason to believe the server changed sooner than its
+    /// hint promised; the next read fetches again.
+    pub fn invalidate_cache(&self) {
+        self.tools_cache.clear();
+        self.discover_cache.clear();
+    }
+
     /// Discovers the server's supported versions and capabilities.
     ///
-    /// In legacy mode this is synthesized from the cached `initialize` result,
-    /// since `server/discover` does not exist in that revision.
+    /// The answer is reused while the server's `ttlMs` keeps it fresh, so a
+    /// repeated call costs no round trip. In legacy mode it is synthesized from
+    /// the cached `initialize` result, since `server/discover` does not exist in
+    /// that revision and carries no hint to honor.
     pub async fn discover(&self) -> Result<DiscoverResult, Error> {
         let resolved = self.resolved().await?;
         if resolved.legacy {
@@ -170,10 +190,17 @@ impl Client {
             });
             return Ok(result);
         }
+        if let Some(cached) = self.discover_cache.load() {
+            return Ok(cached);
+        }
         let mut params = RequestParams::new();
         params.meta = self.meta();
         let value = self.send_request(METHOD_DISCOVER, to_map(params)?).await?;
-        Ok(serde_json::from_value(value)?)
+        let result: DiscoverResult = serde_json::from_value(value)?;
+        if let Some(expires_at) = expiry(result.fields.ttl_ms) {
+            self.discover_cache.store(result.clone(), expires_at);
+        }
+        Ok(result)
     }
 
     /// Lists every tool, following `nextCursor` across pages.
@@ -181,14 +208,46 @@ impl Client {
     /// Each tool becomes a [`RemoteTool`] sharing this client handle, ready to
     /// add to an agent's tool set.
     ///
+    /// The listing is reused while the server's `ttlMs` keeps it fresh, so a
+    /// repeated call costs no round trip; [`Client::invalidate_cache`] discards
+    /// it early. Handles already handed out stay callable either way.
+    ///
     /// Over Streamable HTTP a tool whose `x-mcp-header` annotations violate the
     /// specification is excluded and reported on stderr, so one malformed
     /// definition cannot take the usable tools down with it. Stdio ignores the
     /// annotations entirely.
     pub async fn tools(self: &Arc<Self>) -> Result<Vec<RemoteTool>, Error> {
+        if let Some(cached) = self.tools_cache.load() {
+            return Ok(self.wrap(&cached));
+        }
+        let (wire, expires_at) = self.list_tools_wire().await?;
+        let tools = self.wrap(&wire);
+        if let Some(expires_at) = expires_at {
+            self.tools_cache.store(wire, expires_at);
+        }
+        Ok(tools)
+    }
+
+    /// Wraps advertisements as tools calling through this handle.
+    fn wrap(self: &Arc<Self>, wire: &[WireTool]) -> Vec<RemoteTool> {
+        wire.iter()
+            .map(|tool| RemoteTool::new(Arc::clone(self), tool))
+            .collect()
+    }
+
+    /// Fetches every page, keeping the usable advertisements and their freshness.
+    ///
+    /// Each page is independently cacheable and its clock starts when it arrives,
+    /// so the assembled listing is fresh only while *every* page still is: the
+    /// earliest deadline wins, and one immediately-stale page makes the whole
+    /// listing uncacheable. Re-fetching from the first page also keeps the
+    /// snapshot consistent, which resuming mid-list would not.
+    async fn list_tools_wire(&self) -> Result<(Vec<WireTool>, Option<Instant>), Error> {
         let legacy = self.resolved().await?.legacy;
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut expires_at: Option<Instant> = None;
+        let mut cacheable = true;
         loop {
             let params = if legacy {
                 let mut map = Map::new();
@@ -204,18 +263,23 @@ impl Client {
             };
             let value = self.send_request(METHOD_LIST_TOOLS, params).await?;
             let result: ListToolsResult = serde_json::from_value(value)?;
-            for wire in &result.fields.tools {
-                if !self.advertises(wire) {
-                    continue;
+            match expiry(result.fields.ttl_ms) {
+                Some(page) => {
+                    expires_at = Some(expires_at.map_or(page, |earlier| earlier.min(page)));
                 }
-                tools.push(RemoteTool::new(Arc::clone(self), wire));
+                None => cacheable = false,
+            }
+            for wire in result.fields.tools {
+                if self.advertises(&wire) {
+                    tools.push(wire);
+                }
             }
             match result.fields.next_cursor {
                 Some(next) => cursor = Some(next),
                 None => break,
             }
         }
-        Ok(tools)
+        Ok((tools, cacheable.then_some(expires_at).flatten()))
     }
 
     /// Calls a tool, returning its result with any in-band failure flag intact.
@@ -312,26 +376,18 @@ impl Client {
     ///
     /// The specification asks a client to re-list when a server rejects mirrored
     /// headers: the schema may have changed since the listing this client cached.
-    /// Only the schemas are refreshed here — the caller's tool handles stay valid.
+    /// That cached listing is what the mismatch disproves, so it is replaced by
+    /// the fresh one rather than left to expire — otherwise the next [`Client::tools`]
+    /// would hand back the very schemas the server just rejected. The caller's
+    /// tool handles stay valid throughout.
     #[cfg(feature = "http-client")]
     async fn refresh_schemas(&self) -> Result<(), Error> {
-        let mut cursor: Option<String> = None;
-        loop {
-            let mut params = PaginatedParams::new();
-            params.meta = self.meta();
-            params.cursor = cursor.clone();
-            let value = self
-                .send_request(METHOD_LIST_TOOLS, to_map(params)?)
-                .await?;
-            let result: ListToolsResult = serde_json::from_value(value)?;
-            for wire in &result.fields.tools {
-                self.advertises(wire);
-            }
-            match result.fields.next_cursor {
-                Some(next) => cursor = Some(next),
-                None => return Ok(()),
-            }
+        let (wire, expires_at) = self.list_tools_wire().await?;
+        match expires_at {
+            Some(expires_at) => self.tools_cache.store(wire, expires_at),
+            None => self.tools_cache.clear(),
         }
+        Ok(())
     }
 
     /// Whether an advertisement is usable on this transport, caching its schema.
@@ -570,6 +626,7 @@ mod tests {
 mod integration {
     use super::*;
     use crate::async_trait;
+    use crate::protocol::jsonrpc::Notification;
     use crate::server::{Server, serve};
     use crate::tool::{Tool, ToolError, ToolSpec};
     use crate::transport::Role;
@@ -822,6 +879,191 @@ mod integration {
         assert_eq!(tools.len(), 1);
         drop(client);
         drop(tools);
+        handle.await.unwrap().unwrap();
+    }
+
+    /// Counts the methods a client actually puts on the wire.
+    ///
+    /// Freshness is about round trips avoided, so the assertion has to be on
+    /// requests sent rather than on the values handed back.
+    struct Counting {
+        inner: Arc<dyn Exchange>,
+        seen: Sent,
+    }
+
+    /// The methods a client sent, in order.
+    type Sent = Arc<std::sync::Mutex<Vec<String>>>;
+
+    #[async_trait]
+    impl Exchange for Counting {
+        async fn request(
+            &self,
+            method: &str,
+            params: Map<String, Value>,
+            deadline: Duration,
+        ) -> Result<Value, Error> {
+            self.seen.lock().unwrap().push(method.to_owned());
+            self.inner.request(method, params, deadline).await
+        }
+
+        async fn notify(&self, notification: Notification) -> Result<(), Error> {
+            self.inner.notify(notification).await
+        }
+    }
+
+    /// Connects a client whose every request is recorded, over the same duplex
+    /// pair the other integration tests use.
+    fn counted(
+        server: Server,
+        configure: impl FnOnce(Client) -> Client,
+    ) -> (Arc<Client>, Sent, JoinHandle<Result<(), Error>>) {
+        let (a, b) = duplex(64 * 1024);
+        let (ar, aw) = split(a);
+        let (br, bw) = split(b);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let exchange = Arc::new(Counting {
+            inner: Arc::new(StdioExchange::new(Connection::client(ar, aw))),
+            seen: Arc::clone(&seen),
+        });
+        let client = Arc::new(configure(Client::from_exchange(exchange)));
+        let handle = tokio::spawn(serve(
+            Connection::new(br, bw, Role::Server),
+            Arc::new(server),
+        ));
+        (client, seen, handle)
+    }
+
+    /// How many times `method` was sent.
+    fn count(seen: &Sent, method: &str) -> usize {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|sent| *sent == method)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_fresh_listing_is_reused_without_another_request() {
+        let server = Server::new(vec![Arc::new(Echo) as Arc<dyn Tool>])
+            .unwrap()
+            .with_cache_hint(CacheHint {
+                ttl_ms: 60_000,
+                cache_scope: crate::protocol::types::CacheScope::Public,
+            });
+        let (client, seen, handle) = counted(server, |c| c);
+        let first = client.tools().await.unwrap();
+        let second = client.tools().await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(second[0].spec().name, "echo");
+        assert_eq!(
+            count(&seen, METHOD_LIST_TOOLS),
+            1,
+            "the second listing came from the cache"
+        );
+        // A cached listing must still produce callable handles.
+        assert_eq!(second[0].call(json!({ "text": "hi" })).await.unwrap(), "hi");
+        drop(first);
+        drop(second);
+        drop(client);
+        handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_zero_ttl_listing_is_fetched_every_time() {
+        // The default hint is `no_cache`, so nothing may be reused.
+        let (client, seen, handle) = counted(Server::new(vec![Arc::new(Echo)]).unwrap(), |c| c);
+        client.tools().await.unwrap();
+        client.tools().await.unwrap();
+        assert_eq!(count(&seen, METHOD_LIST_TOOLS), 2);
+        drop(client);
+        handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalidating_forces_a_refetch() {
+        let server = Server::new(vec![Arc::new(Echo) as Arc<dyn Tool>])
+            .unwrap()
+            .with_cache_hint(CacheHint {
+                ttl_ms: 60_000,
+                cache_scope: crate::protocol::types::CacheScope::Private,
+            });
+        let (client, seen, handle) = counted(server, |c| c);
+        client.tools().await.unwrap();
+        client.discover().await.unwrap();
+        client.invalidate_cache();
+        client.tools().await.unwrap();
+        client.discover().await.unwrap();
+        assert_eq!(count(&seen, METHOD_LIST_TOOLS), 2);
+        // `discover` is also sent once by the dialect probe, so two reads after
+        // invalidation means three sends in total.
+        assert_eq!(count(&seen, METHOD_DISCOVER), 3);
+        drop(client);
+        handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_fresh_discovery_is_reused_without_another_request() {
+        let server = Server::new(vec![Arc::new(Echo) as Arc<dyn Tool>])
+            .unwrap()
+            .with_cache_hint(CacheHint {
+                ttl_ms: 60_000,
+                cache_scope: crate::protocol::types::CacheScope::Public,
+            });
+        let (client, seen, handle) = counted(server, |c| c.with_mode(Mode::Stateless));
+        let first = client.discover().await.unwrap();
+        let second = client.discover().await.unwrap();
+        assert_eq!(
+            first.fields.supported_versions,
+            second.fields.supported_versions
+        );
+        assert_eq!(count(&seen, METHOD_DISCOVER), 1);
+        drop(client);
+        handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_stale_page_makes_the_whole_listing_uncacheable() {
+        // Every page carries this server's single hint, so a zero TTL on any of
+        // them must defeat caching for the assembled list, not just that page.
+        let server = Server::new(vec![
+            Arc::new(Named("alpha")) as Arc<dyn Tool>,
+            Arc::new(Named("beta")),
+        ])
+        .unwrap()
+        .with_page_size(1);
+        let (client, seen, handle) = counted(server, |c| c);
+        let tools = client.tools().await.unwrap();
+        assert_eq!(tools.len(), 2, "both pages were still fetched");
+        client.tools().await.unwrap();
+        assert_eq!(
+            count(&seen, METHOD_LIST_TOOLS),
+            4,
+            "two pages per listing, neither listing cached"
+        );
+        drop(tools);
+        drop(client);
+        handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cached_listing_survives_as_callable_handles_after_invalidation() {
+        let server = Server::new(vec![Arc::new(Echo) as Arc<dyn Tool>])
+            .unwrap()
+            .with_cache_hint(CacheHint {
+                ttl_ms: 60_000,
+                cache_scope: crate::protocol::types::CacheScope::Public,
+            });
+        let (client, _seen, handle) = counted(server, |c| c);
+        let held = client.tools().await.unwrap();
+        client.invalidate_cache();
+        // Handles already handed out keep working: the cache bounds freshness of
+        // listings, never the validity of a tool the caller already holds.
+        assert_eq!(
+            held[0].call(json!({ "text": "still here" })).await.unwrap(),
+            "still here"
+        );
+        drop(held);
+        drop(client);
         handle.await.unwrap().unwrap();
     }
 }
