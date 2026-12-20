@@ -1,0 +1,36 @@
+//! The MCP client: consuming remote tools as kernel [`Tool`] values.
+//!
+//! [`Client`](crate::client::Client) correlates requests with responses over a
+//! [`Connection`](crate::transport::Connection);
+//! [`Client::tools`](crate::client::Client::tools) turns each advertisement into
+//! a [`RemoteTool`](crate::client::RemoteTool), which implements the kernel tool
+//! contract and can be handed straight to an agent's tool set.
+//! [`StdioClient`](crate::client::StdioClient) owns a server running as a child
+//! process.
+//!
+//! Only `server/discover`, `tools/list` and `tools/call` are issued. Server
+//! notifications are not consumed yet, and an `input_required` result is
+//! reported as an error rather than fulfilled.
+//!
+//! ```ignore
+//! use golden_mcp::client::StdioClient;
+//!
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let server = StdioClient::spawn("my-mcp-server", ["--stdio"])?;
+//! let tools = server.client().tools().await?;
+//! for tool in &tools {
+//!     println!("{}", tool.spec().name);
+//! }
+//! drop(tools);
+//! server.shutdown().await?;
+//! # Ok(())
+//! # }
+//! ```
+
+mod remote_tool;
+mod request;
+mod stdio;
+
+pub use remote_tool::RemoteTool;
+pub use request::Client;
+pub use stdio::StdioClient;

@@ -1,0 +1,20 @@
+[package]
+name = "agent-with-mcp"
+version.workspace = true
+edition = "2024"
+publish = false
+
+[dependencies]
+golden-agent = { path = "../../golden-agent" }
+golden-mcp = { path = "../../golden-mcp" }
+
+tokio = { workspace = true }
+serde_json.workspace = true
+
+[[bin]]
+name = "agent-with-mcp"
+path = "src/main.rs"
+
+[[bin]]
+name = "mcp-weather-server"
+path = "src/server.rs"

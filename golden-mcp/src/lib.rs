@@ -36,6 +36,10 @@ pub mod transport;
 #[cfg(feature = "server")]
 pub mod server;
 
+/// The MCP client consuming remote tools as kernel [`Tool`] values.
+#[cfg(feature = "client")]
+pub mod client;
+
 /// The tool contract, re-exported from the kernel's `tool` domain.
 pub mod tool {
     pub use golden_kernel::tool::{

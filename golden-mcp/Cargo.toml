@@ -20,7 +20,7 @@ schemars.workspace = true
 thiserror.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
-tokio = { workspace = true, features = ["io-util", "io-std", "rt", "sync"] }
+tokio = { workspace = true, features = ["io-util", "io-std", "rt", "sync", "time", "process"] }
 
 golden-kernel = { version = "0.1.14", path = "../golden-kernel", default-features = false, features = ["tool"] }
 golden-macros = { version = "0.1.14", path = "../golden-macros", default-features = false, features = ["agent"] }
