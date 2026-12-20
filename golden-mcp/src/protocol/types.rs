@@ -5,9 +5,14 @@
 //! version and capabilities in `_meta`, so a server can answer any single
 //! request without remembering earlier ones.
 //!
-//! Only what the tool bridge needs is modeled here — discovery, tool listing
-//! and tool calls. Notifications, subscriptions and the multi round-trip
-//! `input_required` flow come later; unknown fields are tolerated meanwhile.
+//! This module holds the common shapes plus the tool bridge: discovery, tool
+//! listing and tool calls. Notifications live in [`super::notifications`],
+//! subscription streams in [`super::subscriptions`], and the multi round-trip
+//! `input_required` flow in [`super::mrtr`]. Resources, prompts and completion
+//! are not modeled yet; unknown fields are preserved meanwhile.
+//!
+//! Roots, sampling and logging were deprecated in this version and are
+//! deliberately absent.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -241,16 +246,41 @@ where
 }
 
 /// Fields common to every result.
+///
+/// A result is an open object, so [`extra`](Self::extra) keeps fields this crate
+/// does not model instead of dropping them.
+///
+/// Embed this with `#[serde(flatten)]` and keep every other field of the
+/// enclosing result *inside* this type. Two flattened levels do not work: the
+/// inner catch-all also receives the outer struct's named fields, so a sibling
+/// like `ttlMs` would be swallowed into `extra` and written back twice.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ResultFields {
+#[serde(rename_all = "camelCase")]
+pub struct ResultFields<F = NoFields> {
     /// The result's metadata.
     #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
     pub meta: Option<ResultMeta>,
     /// How to read this result. Servers of this version always send it; a
     /// result from an older server omits it and must be read as `complete`.
-    #[serde(default = "ResultType::complete", rename = "resultType")]
+    #[serde(default = "ResultType::complete")]
     pub result_type: ResultType,
+    /// The result's own fields, flattened beside the common ones.
+    #[serde(flatten)]
+    pub fields: F,
+    /// Fields this crate does not model, preserved verbatim.
+    #[serde(flatten)]
+    pub extra: MetaObject,
 }
+
+/// The payload of a result with no fields beyond the common ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoFields;
+
+/// A result reporting success with no data of its own.
+pub type EmptyResult = ResultFields<NoFields>;
+
+/// A result carrying a cache hint, with no payload of its own.
+pub type CacheableResult = ResultFields<CacheHint>;
 
 impl ResultType {
     /// The `complete` result type.
@@ -269,6 +299,8 @@ impl Default for ResultFields {
         Self {
             meta: None,
             result_type: ResultType::complete(),
+            fields: NoFields,
+            extra: MetaObject::new(),
         }
     }
 }
@@ -421,16 +453,14 @@ pub enum CacheScope {
 /// The parameters of `server/discover`.
 pub type DiscoverParams = RequestParams;
 
-/// The result of `server/discover`: what the server supports.
+/// The payload of [`DiscoverResult`], including its cache hint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DiscoverResult {
-    /// Fields common to every result.
-    #[serde(flatten)]
-    pub result: ResultFields,
-    /// How long this advertisement may be cached.
-    #[serde(flatten)]
-    pub cache: CacheHint,
+pub struct DiscoverFields {
+    /// How many milliseconds this advertisement stays fresh.
+    pub ttl_ms: u64,
+    /// Who may cache this advertisement.
+    pub cache_scope: CacheScope,
     /// The protocol versions the server supports; the client picks one.
     pub supported_versions: Vec<String>,
     /// The server's optional capabilities.
@@ -439,6 +469,27 @@ pub struct DiscoverResult {
     /// for a system prompt. Should not repeat tool descriptions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+}
+
+/// The result of `server/discover`: what the server supports.
+pub type DiscoverResult = ResultFields<DiscoverFields>;
+
+impl DiscoverResult {
+    /// Builds an advertisement of `versions` and `capabilities` under `hint`.
+    pub fn new(versions: Vec<String>, capabilities: ServerCapabilities, hint: CacheHint) -> Self {
+        Self {
+            meta: None,
+            result_type: ResultType::complete(),
+            extra: MetaObject::new(),
+            fields: DiscoverFields {
+                ttl_ms: hint.ttl_ms,
+                cache_scope: hint.cache_scope,
+                supported_versions: versions,
+                capabilities,
+                instructions: None,
+            },
+        }
+    }
 }
 
 /// The parameters of a paginated list request.
@@ -474,21 +525,39 @@ impl Default for PaginatedParams {
     }
 }
 
-/// The result of `tools/list`.
+/// The payload of [`ListToolsResult`], including its cache hint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ListToolsResult {
-    /// Fields common to every result.
-    #[serde(flatten)]
-    pub result: ResultFields,
-    /// How long this listing may be cached.
-    #[serde(flatten)]
-    pub cache: CacheHint,
+pub struct ListToolsFields {
+    /// How many milliseconds this listing stays fresh.
+    pub ttl_ms: u64,
+    /// Who may cache this listing.
+    pub cache_scope: CacheScope,
     /// The tools on this page.
     pub tools: Vec<Tool>,
     /// Present when more pages follow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+}
+
+/// The result of `tools/list`.
+pub type ListToolsResult = ResultFields<ListToolsFields>;
+
+impl ListToolsResult {
+    /// Builds a page of `tools` under `hint`, with no further pages.
+    pub fn new(tools: Vec<Tool>, hint: CacheHint) -> Self {
+        Self {
+            meta: None,
+            result_type: ResultType::complete(),
+            extra: MetaObject::new(),
+            fields: ListToolsFields {
+                ttl_ms: hint.ttl_ms,
+                cache_scope: hint.cache_scope,
+                tools,
+                next_cursor: None,
+            },
+        }
+    }
 }
 
 /// A tool a client may call, as advertised by `tools/list`.
@@ -559,6 +628,10 @@ pub struct CallToolParams {
     /// The tool's arguments. Optional: a tool may take none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments: Option<Map<String, Value>>,
+    /// Answers and state carried back when retrying after `input_required`.
+    /// Absent on a first attempt.
+    #[serde(flatten)]
+    pub retry: super::mrtr::InputResponseFields,
 }
 
 impl CallToolParams {
@@ -568,6 +641,7 @@ impl CallToolParams {
             meta: RequestMeta::new(),
             name: name.into(),
             arguments: Some(arguments),
+            retry: super::mrtr::InputResponseFields::default(),
         }
     }
 
@@ -577,17 +651,15 @@ impl CallToolParams {
             meta: RequestMeta::new(),
             name: name.into(),
             arguments: None,
+            retry: super::mrtr::InputResponseFields::default(),
         }
     }
 }
 
-/// The result of `tools/call`.
+/// The payload of [`CallToolResult`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CallToolResult {
-    /// Fields common to every result.
-    #[serde(flatten)]
-    pub result: ResultFields,
+pub struct CallToolFields {
     /// The unstructured result, as content blocks.
     pub content: Vec<ContentBlock>,
     /// The structured result, conforming to the tool's `outputSchema` when it
@@ -605,28 +677,34 @@ pub struct CallToolResult {
     pub is_error: bool,
 }
 
+/// The result of `tools/call`.
+pub type CallToolResult = ResultFields<CallToolFields>;
+
 impl CallToolResult {
     /// Builds a successful result carrying a single text block.
     pub fn text(text: impl Into<String>) -> Self {
         Self {
-            result: ResultFields::default(),
-            content: vec![ContentBlock::text(text)],
-            structured_content: None,
-            is_error: false,
+            meta: None,
+            result_type: ResultType::complete(),
+            extra: MetaObject::new(),
+            fields: CallToolFields {
+                content: vec![ContentBlock::text(text)],
+                structured_content: None,
+                is_error: false,
+            },
         }
     }
 
     /// Builds a failed result carrying the failure as text, for the model to read.
     pub fn error(message: impl Into<String>) -> Self {
-        Self {
-            is_error: true,
-            ..Self::text(message)
-        }
+        let mut result = Self::text(message);
+        result.fields.is_error = true;
+        result
     }
 
     /// Attaches a structured result alongside the content blocks.
     pub fn with_structured_content(mut self, value: Value) -> Self {
-        self.structured_content = Some(value);
+        self.fields.structured_content = Some(value);
         self
     }
 }
@@ -831,21 +909,17 @@ mod tests {
             "content": [{ "type": "text", "text": "sunny" }]
         }))
         .unwrap();
-        assert_eq!(result.result.result_type, ResultType::complete());
-        assert!(!result.is_error);
+        assert_eq!(result.result_type, ResultType::complete());
+        assert!(!result.fields.is_error);
     }
 
-    /// `ResultFields` is embedded with `#[serde(flatten)]`, which buffers into
-    /// serde's internal content type; a unit variant would degrade to `null`.
+    /// Results flatten through serde's internal content type, where an untagged
+    /// unit variant would lose its name and degrade to `null`.
     #[test]
     fn result_type_survives_the_flattened_buffer() {
         for result_type in [ResultType::complete(), ResultType::input_required()] {
-            let fields = ResultFields {
-                meta: None,
-                result_type: result_type.clone(),
-            };
             let mut result = CallToolResult::text("ok");
-            result.result = fields;
+            result.result_type = result_type;
 
             let wire = serde_json::to_value(&result).unwrap();
             assert!(wire["resultType"].is_string(), "got {wire}");
@@ -864,7 +938,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            result.result.result_type,
+            result.result_type,
             ResultType::Other("something_new".to_owned())
         );
         let wire = serde_json::to_value(&result).unwrap();
@@ -893,6 +967,24 @@ mod tests {
                 result
             );
         }
+    }
+
+    /// A result is an open object; unmodelled fields must not be dropped.
+    #[test]
+    fn unknown_result_fields_survive_a_round_trip() {
+        let wire = json!({
+            "resultType": "complete",
+            "content": [],
+            "requestState": "opaque-blob",
+            "com.example/extra": 7
+        });
+        let result: CallToolResult = serde_json::from_value(wire).unwrap();
+        assert_eq!(result.extra["requestState"], "opaque-blob");
+        assert_eq!(result.extra["com.example/extra"], 7);
+
+        let back = serde_json::to_value(&result).unwrap();
+        assert_eq!(back["requestState"], "opaque-blob");
+        assert_eq!(back["com.example/extra"], 7);
     }
 
     #[test]
@@ -939,19 +1031,18 @@ mod tests {
 
     #[test]
     fn discover_result_carries_versions_capabilities_and_cache_hint() {
-        let result = DiscoverResult {
-            result: ResultFields::default(),
-            cache: CacheHint {
-                ttl_ms: 60_000,
-                cache_scope: CacheScope::Public,
-            },
-            supported_versions: vec![PROTOCOL_VERSION.to_owned()],
-            capabilities: ServerCapabilities {
+        let mut result = DiscoverResult::new(
+            vec![PROTOCOL_VERSION.to_owned()],
+            ServerCapabilities {
                 tools: Some(ToolsCapability::default()),
                 ..ServerCapabilities::default()
             },
-            instructions: Some("Weather tools.".to_owned()),
-        };
+            CacheHint {
+                ttl_ms: 60_000,
+                cache_scope: CacheScope::Public,
+            },
+        );
+        result.fields.instructions = Some("Weather tools.".to_owned());
         let wire = serde_json::to_value(&result).unwrap();
         assert_eq!(wire["supportedVersions"], json!([PROTOCOL_VERSION]));
         assert_eq!(wire["ttlMs"], 60_000);
@@ -965,10 +1056,8 @@ mod tests {
 
     #[test]
     fn list_tools_result_round_trips_with_a_cursor() {
-        let result = ListToolsResult {
-            result: ResultFields::default(),
-            cache: CacheHint::no_cache(),
-            tools: vec![Tool {
+        let mut result = ListToolsResult::new(
+            vec![Tool {
                 name: "get_weather".to_owned(),
                 title: None,
                 description: Some("Look up the weather.".to_owned()),
@@ -977,8 +1066,9 @@ mod tests {
                 annotations: None,
                 meta: None,
             }],
-            next_cursor: Some("page-2".to_owned()),
-        };
+            CacheHint::no_cache(),
+        );
+        result.fields.next_cursor = Some("page-2".to_owned());
         let wire = serde_json::to_value(&result).unwrap();
         assert_eq!(wire["nextCursor"], "page-2");
         assert_eq!(wire["ttlMs"], 0);

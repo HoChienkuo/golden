@@ -127,11 +127,12 @@ pub fn classify_tool_error(error: &ToolError) -> ToolFailure {
 /// joined; non-text blocks contribute a placeholder so their presence is not
 /// silently lost.
 pub fn call_result_text(result: &CallToolResult) -> String {
-    if let Some(structured) = &result.structured_content {
+    if let Some(structured) = &result.fields.structured_content {
         return structured.to_string();
     }
 
     result
+        .fields
         .content
         .iter()
         .map(|block| match block {
@@ -280,44 +281,38 @@ mod tests {
 
     #[test]
     fn text_blocks_are_joined_and_other_blocks_leave_a_placeholder() {
-        let result = CallToolResult {
-            content: vec![
-                ContentBlock::text("first"),
-                ContentBlock::Image {
-                    data: "AAAA".to_owned(),
-                    mime_type: "image/png".to_owned(),
-                    annotations: None,
-                    meta: None,
-                },
-                ContentBlock::text("last"),
-            ],
-            ..CallToolResult::text("")
-        };
+        let mut result = CallToolResult::text("");
+        result.fields.content = vec![
+            ContentBlock::text("first"),
+            ContentBlock::Image {
+                data: "AAAA".to_owned(),
+                mime_type: "image/png".to_owned(),
+                annotations: None,
+                meta: None,
+            },
+            ContentBlock::text("last"),
+        ];
         assert_eq!(call_result_text(&result), "first\n[image: image/png]\nlast");
     }
 
     #[test]
     fn empty_content_reduces_to_empty_text() {
-        let result = CallToolResult {
-            content: Vec::new(),
-            ..CallToolResult::text("")
-        };
+        let mut result = CallToolResult::text("");
+        result.fields.content = Vec::new();
         assert_eq!(call_result_text(&result), "");
     }
 
     #[test]
     fn resource_blocks_reduce_to_their_uri() {
-        let result = CallToolResult {
-            content: vec![
-                ContentBlock::ResourceLink {
-                    resource: json!({ "uri": "file:///a.txt", "name": "a" }),
-                },
-                ContentBlock::EmbeddedResource {
-                    resource: json!({ "resource": { "uri": "file:///b.txt", "text": "b" } }),
-                },
-            ],
-            ..CallToolResult::text("")
-        };
+        let mut result = CallToolResult::text("");
+        result.fields.content = vec![
+            ContentBlock::ResourceLink {
+                resource: json!({ "uri": "file:///a.txt", "name": "a" }),
+            },
+            ContentBlock::EmbeddedResource {
+                resource: json!({ "resource": { "uri": "file:///b.txt", "text": "b" } }),
+            },
+        ];
         assert_eq!(
             call_result_text(&result),
             "[resource_link: file:///a.txt]\n[resource: file:///b.txt]"
