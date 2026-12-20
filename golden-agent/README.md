@@ -55,9 +55,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - [ ] Gemini support and model fallback
 - [ ] Sliding context windows, history compaction and summaries
-- [ ] Stateful tools, MCP tools and human approval
+- [ ] Stateful tools and human approval
 - [ ] Text splitting, embeddings and retrieval-augmented generation (RAG)
 - [ ] Multi-agent orchestration and HTTP / SSE endpoints
+
+MCP support is being developed in the separate [`golden-mcp`](../golden-mcp) crate.
 
 ## License
 

@@ -54,9 +54,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - [ ] Gemini 接入与模型故障切换
 - [ ] 上下文滑动窗口、历史压缩与摘要
-- [ ] 有状态工具、MCP 工具接入与人工审批
+- [ ] 有状态工具与人工审批
 - [ ] 文本切分、向量嵌入与检索增强生成（RAG）
 - [ ] 多 Agent 编排与 HTTP / SSE 接口
+
+MCP 支持在独立的 [`golden-mcp`](../golden-mcp) crate 中开发。
 
 ## 许可证
 
