@@ -845,3 +845,167 @@ async fn malformed_json_never_reaches_the_tool_but_empty_arguments_are_allowed()
     assert_eq!(handler.handle(call).await.unwrap(), r#"{"result":null}"#);
     assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+#[test]
+fn editing_a_set_preserves_existing_snapshots_and_rejects_duplicates() {
+    let mut tools = ToolSet::new();
+    tools.try_insert(CalculateTool).unwrap();
+    let saved = tools.clone();
+    assert!(
+        matches!(tools.try_insert(CountingTool(Arc::default())), Err(ToolError::Duplicate { name }) if name == "calculate")
+    );
+    let previous = tools.insert(CountingTool(Arc::default())).unwrap();
+    assert!(previous.spec().return_direct);
+    assert!(Arc::ptr_eq(&previous, &saved.get("calculate").unwrap()));
+    assert_eq!(
+        tools.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+        ["calculate"]
+    );
+    assert!(!tools.remove("calculate").unwrap().spec().return_direct);
+    assert!(tools.remove("calculate").is_none());
+    tools.insert(CalculateTool);
+    tools.clear();
+    assert!(tools.is_empty());
+    assert!(saved.contains("calculate"));
+}
+
+#[test]
+fn registry_updates_are_shared_and_fixed_tools_are_local() {
+    let registry = crate::ToolRegistry::new();
+    let shared = registry.clone();
+    let agent = Agent::builder()
+        .model(EchoSystemPrompt)
+        .request(ChatRequest::new("mock"))
+        .tool_registry(shared.clone())
+        .tools(ToolSet::new().with_tool(CalculateTool))
+        .build()
+        .unwrap();
+    registry.try_insert(CountingTool(Arc::default())).unwrap();
+    assert!(matches!(
+        shared.try_insert(CalculateTool),
+        Err(ToolError::Duplicate { .. })
+    ));
+    let old = shared.snapshot();
+    assert!(!old.get("calculate").unwrap().spec().return_direct);
+    assert!(
+        agent
+            .tools_snapshot()
+            .get("calculate")
+            .unwrap()
+            .spec()
+            .return_direct
+    );
+    let previous = registry.replace(ToolSet::new().with_tool(CalculateTool));
+    assert!(!previous.get("calculate").unwrap().spec().return_direct);
+    assert!(shared.remove("calculate").unwrap().spec().return_direct);
+    assert!(registry.snapshot().is_empty());
+    assert!(old.contains("calculate"));
+    assert!(agent.tools().contains("calculate"));
+}
+
+#[tokio::test]
+async fn both_paths_pin_dispatch_and_return_direct_until_the_next_step() {
+    struct ReplaceAfterInference(crate::ToolRegistry);
+
+    #[async_trait]
+    impl crate::Middleware for ReplaceAfterInference {
+        async fn after_model(&self, _: &mut AgentState) -> Result<(), Error> {
+            // First step replaces the tool, second step removes it before dispatch.
+            if self
+                .0
+                .snapshot()
+                .get("calculate")
+                .unwrap()
+                .spec()
+                .return_direct
+            {
+                self.0.clear();
+            } else {
+                self.0.insert(CalculateTool);
+            }
+            Ok(())
+        }
+    }
+
+    for streaming in [false, true] {
+        let registry = crate::ToolRegistry::new();
+        let model = BudgetModel::default();
+        let agent = Agent::builder()
+            .model(model.clone())
+            .request(ChatRequest::new("mock"))
+            .tool_registry(registry.clone())
+            .middleware(ReplaceAfterInference(registry.clone()))
+            .max_steps(2)
+            .abort_on_tool_error(true)
+            .build()
+            .unwrap();
+        let count = Arc::default();
+        registry.insert(CountingTool(Arc::clone(&count)));
+        if streaming {
+            let mut stream = agent.stream(Message::user("calculate"));
+            let mut results = Vec::new();
+            while let Some(event) = stream.next().await {
+                if let AgentEvent::ToolResult {
+                    content, is_error, ..
+                } = event.unwrap()
+                {
+                    assert!(!is_error);
+                    results.push(content);
+                }
+            }
+            assert_eq!(results, [r#"{"result":36}"#, r#"{"result":36}"#]);
+        } else {
+            assert_eq!(
+                agent
+                    .invoke(Message::user("calculate"))
+                    .await
+                    .unwrap()
+                    .text(),
+                r#"{"result":36}"#
+            );
+        }
+        assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let requests = model.0.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0].tools[0].return_direct);
+        assert!(requests[1].tools[0].return_direct);
+        assert!(agent.tools_snapshot().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn queued_calls_use_the_same_snapshot_after_registry_clear() {
+    let registry = crate::ToolRegistry::new();
+    let count = Arc::default();
+    registry.insert(CountingTool(Arc::clone(&count)));
+    let calls = vec![
+        FinishedModel::call(),
+        ToolCall {
+            id: "second".into(),
+            ..FinishedModel::call()
+        },
+    ];
+    let agent = Agent::builder()
+        .model(ToolRound::new(calls))
+        .request(ChatRequest::new("mock"))
+        .max_concurrent_tool_calls(1)
+        .abort_on_tool_error(true)
+        .tool_registry(registry.clone())
+        .build()
+        .unwrap();
+    let mut stream = agent.stream(Message::user("go"));
+    let mut completed = 0;
+    while let Some(event) = stream.next().await {
+        if let AgentEvent::ToolResult { is_error, .. } = event.unwrap() {
+            assert!(!is_error);
+            completed += 1;
+            if completed == 1 {
+                assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+                registry.clear();
+            }
+        }
+    }
+    assert_eq!(completed, 2);
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert!(agent.tools_snapshot().is_empty());
+}

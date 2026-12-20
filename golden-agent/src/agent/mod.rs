@@ -33,7 +33,7 @@ pub use metadata::{RunId, ThreadId};
 pub use middleware::{DynamicPrompt, Middleware, ModelHandler, Retry, ToolHandler};
 pub use result::AgentResult;
 pub use state::AgentState;
-pub use tools::ToolSet;
+pub use tools::{ToolRegistry, ToolSet};
 
 /// How the agent spends its last permitted model call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -189,6 +189,7 @@ pub struct Agent {
     model: Arc<dyn ChatModel>,
     request: ChatRequest,
     tools: ToolSet,
+    tool_registry: Option<ToolRegistry>,
     system_prompt: Option<String>,
     middlewares: Vec<Arc<dyn Middleware>>,
     config: AgentConfig,
@@ -274,7 +275,6 @@ impl Agent {
     ) -> AgentStream<'_> {
         let mut pending: Vec<Message> = messages.into_iter().collect();
         let middlewares = self.middlewares.clone();
-        let tools = self.tools.clone();
         let config = self.config.clone();
         let model = Arc::clone(&self.model);
 
@@ -294,8 +294,6 @@ impl Agent {
                 }
             }
 
-            let tool = middleware::tool_chain(tools.clone(), &middlewares);
-
             let mut steps = 0;
             loop {
                 if steps >= config.max_steps {
@@ -310,7 +308,7 @@ impl Agent {
                     }
                 }
 
-                let (step_request, policy) = self.build_request(&state, steps);
+                let (step_request, policy, tools) = self.build_request(&state, steps);
 
                 let mut text = String::new();
                 let mut reasoning = String::new();
@@ -407,7 +405,7 @@ impl Agent {
                 let mut results: Vec<Option<(ToolCall, String, bool)>> =
                     (0..tool_calls.len()).map(|_| None).collect();
                 let mut batch = Box::pin(execute_tool_batch(
-                    Arc::clone(&tool),
+                    middleware::tool_chain(tools.clone(), &self.middlewares),
                     tool_calls,
                     config.max_concurrent_tool_calls,
                 ));
@@ -435,7 +433,7 @@ impl Agent {
                 // the calls finished in. (flatten() preserves index order.)
                 let mut direct: Option<String> = None;
                 for (call, content, ok) in results.into_iter().flatten() {
-                    if ok && direct.is_none() && returns_direct(&self.tools, &call.name) {
+                    if ok && direct.is_none() && returns_direct(&tools, &call.name) {
                         direct = Some(content.clone());
                     }
                     let message = if ok {
@@ -481,9 +479,18 @@ impl Agent {
         AgentStream { inner, usage: None }
     }
 
-    /// Returns the tools the agent may call.
+    /// Returns fixed tools, including any store tools. For dynamic tools too,
+    /// use [`Self::tools_snapshot`].
     pub fn tools(&self) -> &ToolSet {
         &self.tools
+    }
+
+    /// Returns the tools a new step would see. Fixed tools win name collisions.
+    pub fn tools_snapshot(&self) -> ToolSet {
+        match &self.tool_registry {
+            Some(registry) => registry.snapshot().with_static(&self.tools),
+            None => self.tools.clone(),
+        }
     }
 
     async fn start_run(
@@ -526,7 +533,6 @@ impl Agent {
         }
 
         let model = middleware::model_chain(Arc::clone(&self.model), &self.middlewares);
-        let tool = middleware::tool_chain(self.tools.clone(), &self.middlewares);
 
         let mut steps = 0;
         let usage = loop {
@@ -540,7 +546,7 @@ impl Agent {
                 middleware.before_model(state).await?;
             }
 
-            let (request, policy) = self.build_request(state, steps);
+            let (request, policy, tools) = self.build_request(state, steps);
             let response = model.handle(request).await?;
             let action = policy.resolve(
                 response.finish_reason.as_ref(),
@@ -560,7 +566,7 @@ impl Agent {
 
             let calls = response.message.tool_calls.clone();
             let mut outcomes: Vec<ToolOutcome> = execute_tool_batch(
-                Arc::clone(&tool),
+                middleware::tool_chain(tools.clone(), &self.middlewares),
                 calls.clone(),
                 self.config.max_concurrent_tool_calls,
             )
@@ -572,7 +578,7 @@ impl Agent {
             for (call, outcome) in calls.iter().zip(outcomes) {
                 match outcome.result {
                     Ok(content) => {
-                        if direct.is_none() && returns_direct(&self.tools, &call.name) {
+                        if direct.is_none() && returns_direct(&tools, &call.name) {
                             direct = Some(content.clone());
                         }
                         record_message(state, pending, Message::tool(call.id.clone(), content));
@@ -607,7 +613,11 @@ impl Agent {
     }
 
     /// Builds the request for one step from the base request.
-    fn build_request(&self, state: &AgentState, steps: usize) -> (ChatRequest, MaxStepsPolicy) {
+    fn build_request(
+        &self,
+        state: &AgentState,
+        steps: usize,
+    ) -> (ChatRequest, MaxStepsPolicy, ToolSet) {
         let mut request = self.request.clone();
         request.messages = state.messages.clone();
         if self.max_steps_policy == MaxStepsPolicy::FinalAnswer
@@ -629,10 +639,12 @@ impl Agent {
                     .messages
                     .insert(0, Message::system(FINAL_INSTRUCTION));
             }
-            (request, MaxStepsPolicy::FinalAnswer)
+            (request, MaxStepsPolicy::FinalAnswer, ToolSet::new())
         } else {
-            request.tools = self.tools.specs();
-            (request, MaxStepsPolicy::Error)
+            // Use this same snapshot for dispatch and return_direct after inference.
+            let tools = self.tools_snapshot();
+            request.tools = tools.specs();
+            (request, MaxStepsPolicy::Error, tools)
         }
     }
 
@@ -754,6 +766,7 @@ pub struct AgentBuilder {
     model: Option<Arc<dyn ChatModel>>,
     request: Option<ChatRequest>,
     tools: ToolSet,
+    tool_registry: Option<ToolRegistry>,
     system_prompt: Option<String>,
     middlewares: Vec<Arc<dyn Middleware>>,
     config: AgentConfig,
@@ -784,7 +797,14 @@ impl AgentBuilder {
         self
     }
 
-    /// Sets the tools the agent may call.
+    /// Adds a shared registry whose changes take effect at the next model step.
+    /// Fixed tools from [`Self::tools`] and [`Self::store`] take precedence.
+    pub fn tool_registry(mut self, registry: ToolRegistry) -> Self {
+        self.tool_registry = Some(registry);
+        self
+    }
+
+    /// Sets the fixed tools the agent may call.
     pub fn tools(mut self, tools: ToolSet) -> Self {
         self.tools = tools;
         self
@@ -878,6 +898,7 @@ impl AgentBuilder {
             model,
             request,
             tools: self.tools,
+            tool_registry: self.tool_registry,
             system_prompt: self.system_prompt,
             middlewares: self.middlewares,
             config: self.config,

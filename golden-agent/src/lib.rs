@@ -29,7 +29,8 @@ pub use reqwest;
 
 pub use agent::{
     Agent, AgentBuilder, AgentConfig, AgentEvent, AgentResult, AgentState, AgentStream, Context,
-    DynamicPrompt, MaxStepsPolicy, Middleware, ModelHandler, Retry, ToolHandler, ToolSet,
+    DynamicPrompt, MaxStepsPolicy, Middleware, ModelHandler, Retry, ToolHandler, ToolRegistry,
+    ToolSet,
 };
 pub use async_trait::async_trait;
 pub use error::{ApiErrorBody, ApiErrorDetail, Error};
