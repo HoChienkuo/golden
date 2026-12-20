@@ -41,6 +41,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response as HttpResponse, Sse, sse::Event};
 use axum::routing::post;
 use futures_util::stream;
+use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -56,7 +57,8 @@ use crate::protocol::jsonrpc::{
     UNSUPPORTED_PROTOCOL_VERSION,
 };
 use crate::protocol::types::{
-    META_PROTOCOL_VERSION, METHOD_CALL_TOOL, PROTOCOL_VERSION, ProgressToken,
+    META_CLIENT_CAPABILITIES, META_PROTOCOL_VERSION, METHOD_CALL_TOOL, PROTOCOL_VERSION,
+    ProgressToken,
 };
 
 /// The endpoint path a Streamable HTTP server exposes unless configured otherwise.
@@ -167,8 +169,8 @@ async fn handle_post(
         return json_error(StatusCode::FORBIDDEN, error);
     }
 
-    let message = match serde_json::from_slice::<Message>(&body) {
-        Ok(message) => message,
+    let wire = match serde_json::from_slice::<Value>(&body) {
+        Ok(value) => value,
         Err(error) => {
             return json_error(
                 StatusCode::BAD_REQUEST,
@@ -176,25 +178,25 @@ async fn handle_post(
             );
         }
     };
-
-    let request = match message {
-        // A notification is accepted with no body. This revision defines no
-        // client-to-server notifications, so there is nothing to act on; the
-        // transport mechanics still have to be honored.
-        Message::Notification(_) => return StatusCode::ACCEPTED.into_response(),
-        // Clients must never POST responses: this endpoint has no outstanding
-        // server-to-client requests to answer.
-        Message::Response(_) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                RpcError::invalid_request("a client must not send JSON-RPC responses"),
-            );
+    // Don't let untagged deserialization turn an invalid request id into a notification.
+    let has_id = wire.get("id").is_some();
+    let id = wire
+        .get("id")
+        .and_then(|value| crate::protocol::jsonrpc::Id::deserialize(value).ok());
+    let request = match serde_json::from_value::<Message>(wire) {
+        Ok(Message::Request(request)) => request,
+        Ok(Message::Notification(_)) if !has_id => return StatusCode::ACCEPTED.into_response(),
+        _ => {
+            let error = RpcError::invalid_request("expected a JSON-RPC request or notification");
+            let Some(id) = id else {
+                return json_error(StatusCode::BAD_REQUEST, error);
+            };
+            return json_response(StatusCode::BAD_REQUEST, &Response::error(id, error));
         }
-        Message::Request(request) => request,
     };
 
     if let Err(error) = validate_headers(&headers, &request, &state.server) {
-        return json_error(StatusCode::BAD_REQUEST, error);
+        return json_response(StatusCode::BAD_REQUEST, &Response::error(request.id, error));
     }
 
     // A reported call needs its notifications on the wire before the response,
@@ -233,7 +235,10 @@ fn progress_token(request: &Request) -> Option<ProgressToken> {
 fn reported_sse(server: &Arc<Server>, request: Request, token: ProgressToken) -> HttpResponse {
     let (tx, rx) = mpsc::channel(PROGRESS_BUFFER);
     let server = Arc::clone(server);
-    let handling = tokio::spawn(async move {
+    // The response body owns this set: dropping the SSE stream aborts the call.
+    let mut handling = tokio::task::JoinSet::new();
+    let id = request.id.clone();
+    handling.spawn(async move {
         server
             .handle_reported(request, Some(Reporter::new(token, tx)))
             .await
@@ -241,16 +246,21 @@ fn reported_sse(server: &Arc<Server>, request: Request, token: ProgressToken) ->
 
     // Progress first, then the response as the final event. Unfolding over the
     // receiver keeps the order without buffering the whole call.
-    let events = stream::unfold((rx, Some(handling)), |(mut rx, mut handling)| async move {
-        match rx.recv().await {
-            Some(note) => Some((event_of(&note), (rx, handling))),
-            // The reporter dropped: the call is done, so emit its response.
-            None => {
-                let response = handling.take()?.await.ok()?;
-                Some((event_of(&response), (rx, None)))
+    let events = stream::unfold(
+        (rx, handling, id),
+        |(mut rx, mut handling, id)| async move {
+            match rx.recv().await {
+                Some(note) => Some((event_of(&note), (rx, handling, id))),
+                // The reporter dropped: the call is done, so emit its response.
+                None => {
+                    let response = handling.join_next().await?.unwrap_or_else(|_| {
+                        Response::error(id.clone(), RpcError::internal("request handler failed"))
+                    });
+                    Some((event_of(&response), (rx, handling, id)))
+                }
             }
-        }
-    });
+        },
+    );
     (
         StatusCode::OK,
         [(HEADER_ACCEL_BUFFERING, "no")],
@@ -302,20 +312,29 @@ fn validate_headers(
     request: &Request,
     server: &Server,
 ) -> Result<(), RpcError> {
-    let version = required_header(headers, HEADER_PROTOCOL_VERSION)?;
-    let body_version = request
+    // Validate required fields before committing the HTTP status for SSE.
+    let params = request
         .params
         .as_ref()
-        .and_then(|params| params.get("_meta"))
+        .ok_or_else(|| RpcError::invalid_params("missing params"))?;
+    let meta = params
+        .get("_meta")
         .and_then(Value::as_object)
-        .and_then(|meta| meta.get(META_PROTOCOL_VERSION))
-        .and_then(Value::as_str);
-
-    // A body without a version is malformed in its own right; let the stateless
-    // handler report that precisely rather than blaming the headers.
-    if let Some(body_version) = body_version
-        && version != body_version
+        .ok_or_else(|| RpcError::invalid_params("missing or invalid _meta"))?;
+    let body_version = meta
+        .get(META_PROTOCOL_VERSION)
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::invalid_params("missing or invalid protocolVersion"))?;
+    if !meta
+        .get(META_CLIENT_CAPABILITIES)
+        .is_some_and(Value::is_object)
     {
+        return Err(RpcError::invalid_params(
+            "missing or invalid clientCapabilities",
+        ));
+    }
+    let version = required_header(headers, HEADER_PROTOCOL_VERSION)?;
+    if version != body_version {
         return Err(RpcError::new(
             HEADER_MISMATCH,
             format!(
@@ -345,6 +364,10 @@ fn validate_headers(
 
     // Only the methods this server implements carry a mirrored name.
     if request.method == METHOD_CALL_TOOL {
+        let body_name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::invalid_params("missing or invalid tool name"))?;
         let header_name = required_header(headers, HEADER_NAME)?;
         let decoded = decode_header_value(header_name).ok_or_else(|| {
             RpcError::new(
@@ -352,12 +375,6 @@ fn validate_headers(
                 format!("{HEADER_NAME} header is not valid Base64 sentinel encoding"),
             )
         })?;
-        let body_name = request
-            .params
-            .as_ref()
-            .and_then(|params| params.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
         if decoded != body_name {
             return Err(RpcError::new(
                 HEADER_MISMATCH,
@@ -491,9 +508,8 @@ fn required_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, Rp
 
 /// The HTTP status the specification assigns to this outcome.
 ///
-/// Only three cases are mandated: unknown method is `404`, unsupported version
-/// and header mismatch are `400`. Every other JSON-RPC error rides `200`, which
-/// is how a peer reads a protocol-level failure from the body.
+/// Malformed requests have already been rejected before dispatch. In particular,
+/// an unknown tool can still return INVALID_PARAMS in a successful HTTP exchange.
 fn status_for(response: &Response) -> StatusCode {
     match &response.outcome {
         Outcome::Result(_) => StatusCode::OK,
@@ -612,6 +628,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invalid_envelopes_are_not_parse_errors_or_notifications() {
+        for (wire, id) in [
+            (
+                json!({"jsonrpc":"1.0","method":"tools/list","id":"a"}),
+                json!("a"),
+            ),
+            (
+                json!({"jsonrpc":"2.0","method":"tools/list","id":null}),
+                Value::Null,
+            ),
+        ] {
+            let response = handle_post(
+                State(state()),
+                HeaderMap::new(),
+                Bytes::from(wire.to_string()),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = body_json(response).await;
+            assert_eq!(body["error"]["code"], -32600);
+            assert_eq!(body["id"], id);
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_metadata_is_rejected_before_starting_sse() {
+        for key in [META_CLIENT_CAPABILITIES, META_PROTOCOL_VERSION] {
+            let mut shared = state();
+            Arc::get_mut(&mut shared).unwrap().config = HttpConfig::new().with_streaming(true);
+            let mut wire: Value = serde_json::from_slice(&call_body("echo")).unwrap();
+            wire["id"] = json!("caller");
+            let meta = &mut wire["params"]["_meta"];
+            meta["progressToken"] = json!(1);
+            meta.as_object_mut().unwrap().remove(key);
+            let response = handle_post(
+                State(shared),
+                headers(METHOD_CALL_TOOL, Some("echo")),
+                Bytes::from(wire.to_string()),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = body_json(response).await;
+            assert_eq!(body["id"], "caller");
+            assert_eq!(body["error"]["code"], -32602);
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_sse_body_stops_the_running_tool() {
+        struct Blocking(mpsc::Sender<tokio::sync::oneshot::Receiver<()>>);
+        #[async_trait]
+        impl Tool for Blocking {
+            fn spec(&self) -> ToolSpec {
+                Echo.spec()
+            }
+            async fn call(&self, _: Value) -> Result<String, ToolError> {
+                let (_guard, stopped) = tokio::sync::oneshot::channel();
+                self.0.send(stopped).await.unwrap();
+                std::future::pending().await
+            }
+        }
+        let (tx, mut started) = mpsc::channel(1);
+        let server = Arc::new(Server::new(vec![Arc::new(Blocking(tx))]).unwrap());
+        let request = serde_json::from_slice(&call_body("echo")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let response = reported_sse(&server, request, ProgressToken::Number(1));
+            let mut stopped = started.recv().await.unwrap();
+            assert_eq!(
+                stopped.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            );
+            drop(response);
+            assert!(stopped.await.is_err());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn a_valid_call_answers_json() {
         let response = handle_post(
             State(state()),
@@ -721,7 +816,9 @@ mod tests {
         h.remove(HEADER_METHOD);
         let response = handle_post(State(state()), h, call_body("echo")).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(body_json(response).await["error"]["code"], HEADER_MISMATCH);
+        let body = body_json(response).await;
+        assert_eq!(body["id"], 1);
+        assert_eq!(body["error"]["code"], HEADER_MISMATCH);
     }
 
     #[tokio::test]

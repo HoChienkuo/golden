@@ -63,6 +63,7 @@ pub enum ElicitParams {
         /// What to tell the user about the information being requested.
         message: String,
         /// A flat object schema of primitive fields; nesting is not allowed.
+        #[serde(rename = "requestedSchema", alias = "requested_schema")]
         requested_schema: Value,
     },
     /// Send the user to a URL, for input too sensitive to pass through the client.
@@ -232,6 +233,8 @@ mod tests {
         let wire = serde_json::to_value(&request).unwrap();
         assert_eq!(wire["method"], METHOD_ELICIT);
         assert_eq!(wire["params"]["mode"], "form");
+        assert_eq!(wire["params"]["requestedSchema"]["type"], "object");
+        assert!(wire["params"].get("requested_schema").is_none());
         assert_eq!(wire["params"]["message"], "Which city?");
         assert_eq!(
             serde_json::from_value::<InputRequest>(wire).unwrap(),

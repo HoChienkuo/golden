@@ -223,7 +223,10 @@ impl Client {
     /// the cached `initialize` result, since `server/discover` does not exist in
     /// that revision and carries no hint to honor.
     pub async fn discover(&self) -> Result<DiscoverResult, Error> {
-        let resolved = self.resolved().await?;
+        let (resolved, probe) = self.resolve_with_probe().await?;
+        if let Some(result) = probe {
+            return Ok(result);
+        }
         if resolved.legacy {
             let init = resolved.init.as_ref().expect("legacy resolution handshook");
             let mut result = DiscoverResult::new(
@@ -241,10 +244,14 @@ impl Client {
         if let Some(cached) = self.discover_cache.load() {
             return Ok(cached);
         }
+        self.fetch_discovery().await
+    }
+
+    async fn fetch_discovery(&self) -> Result<DiscoverResult, Error> {
         let mut params = RequestParams::new();
         params.meta = self.meta();
         let value = self.send_request(METHOD_DISCOVER, to_map(params)?).await?;
-        let result: DiscoverResult = serde_json::from_value(value)?;
+        let result: DiscoverResult = decode_complete(value)?;
         if let Some(expires_at) = expiry(result.fields.ttl_ms) {
             self.discover_cache.store(result.clone(), expires_at);
         }
@@ -317,7 +324,7 @@ impl Client {
                 to_map(params)?
             };
             let value = self.send_request(METHOD_LIST_TOOLS, params).await?;
-            let result: ListToolsResult = serde_json::from_value(value)?;
+            let result: ListToolsResult = decode_complete(value)?;
             match expiry(result.fields.ttl_ms) {
                 Some(page) => {
                     expires_at = Some(expires_at.map_or(page, |earlier| earlier.min(page)));
@@ -377,7 +384,7 @@ impl Client {
                 map.insert("arguments".to_owned(), Value::Object(arguments));
             }
             let value = self.send_request(METHOD_CALL_TOOL, map).await?;
-            return decode_call_result(value);
+            return decode_complete(value);
         }
 
         // Each attempt is a fresh request: the exchange allocates a new id, which
@@ -487,13 +494,21 @@ impl Client {
 
     /// Resolves the dialect once, caching the outcome for later calls.
     async fn resolved(&self) -> Result<&Resolved, Error> {
-        self.resolved
-            .get_or_try_init(|| async { self.negotiate().await })
-            .await
+        Ok(self.resolve_with_probe().await?.0)
+    }
+
+    // Only the caller that performed the probe can use a zero-TTL result.
+    async fn resolve_with_probe(&self) -> Result<(&Resolved, Option<DiscoverResult>), Error> {
+        let mut probe = None;
+        let resolved = self
+            .resolved
+            .get_or_try_init(|| self.negotiate(&mut probe))
+            .await?;
+        Ok((resolved, probe))
     }
 
     /// Chooses the dialect according to [`Mode`].
-    async fn negotiate(&self) -> Result<Resolved, Error> {
+    async fn negotiate(&self, probe: &mut Option<DiscoverResult>) -> Result<Resolved, Error> {
         match self.mode {
             Mode::Stateless => Ok(Resolved {
                 legacy: false,
@@ -501,13 +516,14 @@ impl Client {
             }),
             Mode::Legacy => self.handshake().await,
             Mode::Auto => {
-                let mut params = RequestParams::new();
-                params.meta = self.meta();
-                match self.send_request(METHOD_DISCOVER, to_map(params)?).await {
-                    Ok(_) => Ok(Resolved {
-                        legacy: false,
-                        init: None,
-                    }),
+                match self.fetch_discovery().await {
+                    Ok(result) => {
+                        *probe = Some(result);
+                        Ok(Resolved {
+                            legacy: false,
+                            init: None,
+                        })
+                    }
                     // Only an unknown method means "stateless not spoken"; other
                     // errors are real failures and must not trigger a fallback.
                     Err(Error::Protocol { code, .. }) if code == METHOD_NOT_FOUND => {
@@ -643,11 +659,8 @@ fn unrecognized_result_type(name: String) -> Error {
     }
 }
 
-/// Reads a single-shot call response, as the legacy revision requires.
-///
-/// The multi round-trip flow does not exist in `2025-06-18`, so an
-/// `input_required` answer there cannot be fulfilled and is reported instead.
-fn decode_call_result(value: Value) -> Result<CallToolResult, Error> {
+/// Decode methods which do not support multi-round-trip input.
+fn decode_complete<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Error> {
     match classify_result(&value)? {
         ResultType::Complete(_) => Ok(serde_json::from_value(value)?),
         ResultType::InputRequired(_) => Err(no_elicitation_handler()),
@@ -663,7 +676,8 @@ mod tests {
     #[test]
     fn an_unrecognized_result_type_is_invalid() {
         let value = json!({ "resultType": "something_new", "content": [] });
-        let error = decode_call_result(value).expect_err("unknown resultType is invalid");
+        let error =
+            decode_complete::<CallToolResult>(value).expect_err("unknown resultType is invalid");
         assert!(matches!(error, Error::Protocol { .. }));
         assert!(error.to_string().contains("something_new"));
     }
@@ -671,14 +685,15 @@ mod tests {
     #[test]
     fn input_required_is_reported_without_an_elicitation_handler() {
         let value = json!({ "resultType": "input_required", "requestState": "blob" });
-        let error = decode_call_result(value).expect_err("input_required is not fulfilled");
+        let error =
+            decode_complete::<CallToolResult>(value).expect_err("input_required is not fulfilled");
         assert!(error.to_string().contains("elicitation"));
     }
 
     #[test]
     fn an_absent_result_type_reads_as_complete() {
         let value = json!({ "content": [{ "type": "text", "text": "hi" }] });
-        let result = decode_call_result(value).expect("a complete call result");
+        let result = decode_complete::<CallToolResult>(value).expect("a complete call result");
         assert!(!result.fields.is_error);
         assert_eq!(result.fields.content[0].as_text(), Some("hi"));
     }
@@ -1105,9 +1120,19 @@ mod integration {
         client.tools().await.unwrap();
         client.discover().await.unwrap();
         assert_eq!(count(&seen, METHOD_LIST_TOOLS), 2);
-        // `discover` is also sent once by the dialect probe, so two reads after
-        // invalidation means three sends in total.
-        assert_eq!(count(&seen, METHOD_DISCOVER), 3);
+        // The first discovery reuses the fresh probe until invalidation.
+        assert_eq!(count(&seen, METHOD_DISCOVER), 2);
+        drop(client);
+        handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn auto_discovery_uses_the_probe_once_even_without_a_ttl() {
+        let (client, seen, handle) = counted(Server::new(vec![]).unwrap(), |c| c);
+        for n in 1..=2 {
+            client.discover().await.unwrap();
+            assert_eq!(count(&seen, METHOD_DISCOVER), n);
+        }
         drop(client);
         handle.await.unwrap().unwrap();
     }

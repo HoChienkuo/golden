@@ -722,7 +722,11 @@ impl CallToolResult {
 /// Blocks this crate does not consume are kept as raw JSON so a peer's richer
 /// content survives a round trip instead of being dropped.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ContentBlock {
     /// Text provided to or from a model.
     Text {
@@ -740,6 +744,7 @@ pub enum ContentBlock {
         /// The base64-encoded image data.
         data: String,
         /// The image's MIME type.
+        #[serde(alias = "mime_type")]
         mime_type: String,
         /// Hints about who should see this block and how important it is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -753,6 +758,7 @@ pub enum ContentBlock {
         /// The base64-encoded audio data.
         data: String,
         /// The audio's MIME type.
+        #[serde(alias = "mime_type")]
         mime_type: String,
         /// Hints about who should see this block and how important it is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -877,6 +883,19 @@ where
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn media_blocks_use_wire_mime_type() {
+        for (kind, mime) in [("image", "image/png"), ("audio", "audio/wav")] {
+            let wire = json!({"type":kind,"mimeType":mime,"data":"AA=="});
+            let block: ContentBlock = serde_json::from_value(wire.clone()).unwrap();
+            assert!(matches!(
+                (&block, kind),
+                (ContentBlock::Image { .. }, "image") | (ContentBlock::Audio { .. }, "audio")
+            ));
+            assert_eq!(serde_json::to_value(block).unwrap(), wire);
+        }
+    }
 
     /// A minimal `tools/call` request body, as a peer would send it.
     fn call_wire() -> Value {
