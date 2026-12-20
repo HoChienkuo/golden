@@ -32,6 +32,10 @@
 //! # }
 //! ```
 
+mod exchange;
+/// The Streamable HTTP client transport, when `http-client` is enabled.
+#[cfg(feature = "http-client")]
+mod http;
 mod remote_tool;
 mod request;
 mod stdio;

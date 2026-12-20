@@ -10,7 +10,11 @@
 //! - [`notifications`], [`subscriptions`] and [`mrtr`] cover the out-of-band and
 //!   multi round-trip flows.
 //! - [`mapping`] converts between the wire types and the kernel's tool contract.
+//! - `http` holds the Streamable HTTP header names and value encoding, when
+//!   either HTTP feature is enabled.
 
+#[cfg(any(feature = "http-client", feature = "http-server"))]
+pub mod http;
 pub mod jsonrpc;
 pub mod legacy;
 pub mod mapping;

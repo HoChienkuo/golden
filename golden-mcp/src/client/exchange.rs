@@ -1,0 +1,161 @@
+//! The transport seam beneath the client's protocol logic.
+//!
+//! Dialect negotiation and method shaping are identical on every transport; only
+//! how a request reaches the peer differs. [`Exchange`] isolates that difference
+//! so stdio and Streamable HTTP share one [`Client`](super::Client) core, and a
+//! [`RemoteTool`](super::RemoteTool) works over either without knowing which.
+//!
+//! Stdio correlates ids over one long-lived connection; HTTP carries each request
+//! in its own POST, so it needs no correlation map at all.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+use tokio::io::AsyncRead;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+
+use crate::Error;
+use crate::async_trait;
+use crate::protocol::jsonrpc::{Id, Message, Notification, Outcome, Request};
+use crate::protocol::notifications::CancelledParams;
+use crate::transport::{Connection, Frame, Sender};
+
+/// How one request/notification pair reaches the peer.
+#[async_trait]
+pub(crate) trait Exchange: Send + Sync {
+    /// Sends a request and returns its raw result payload.
+    ///
+    /// Parameters arrive already shaped for the negotiated dialect. A JSON-RPC
+    /// error comes back as [`Error::Protocol`]; `deadline` bounds the wait.
+    async fn request(
+        &self,
+        method: &str,
+        params: Map<String, Value>,
+        deadline: Duration,
+    ) -> Result<Value, Error>;
+
+    /// Sends a notification, which expects no response.
+    async fn notify(&self, notification: Notification) -> Result<(), Error>;
+}
+
+/// The waiters for in-flight stdio requests, keyed by the id the response echoes.
+type Pending = Arc<Mutex<HashMap<Id, oneshot::Sender<Result<Value, Error>>>>>;
+
+/// Stdio: one connection, a background read loop, ids correlating responses.
+pub(crate) struct StdioExchange {
+    sender: Sender,
+    pending: Pending,
+    next_id: AtomicI64,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl StdioExchange {
+    /// Builds the exchange over `connection`, spawning its read loop.
+    ///
+    /// Must run inside a Tokio runtime: both halves are owned by tasks.
+    pub(crate) fn new<R>(connection: Connection<R>) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+    {
+        let sender = connection.sender();
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let reader = tokio::spawn(read_loop(connection, Arc::clone(&pending)));
+        Self {
+            sender,
+            pending,
+            next_id: AtomicI64::new(1),
+            reader: Some(reader),
+        }
+    }
+
+    /// Locks the waiter map, recovering from a poisoned lock rather than
+    /// panicking: a panic elsewhere must not wedge every later request.
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<Id, oneshot::Sender<Result<Value, Error>>>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[async_trait]
+impl Exchange for StdioExchange {
+    async fn request(
+        &self,
+        method: &str,
+        params: Map<String, Value>,
+        deadline: Duration,
+    ) -> Result<Value, Error> {
+        let id = Id::Number(self.next_id.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = oneshot::channel();
+        self.lock().insert(id.clone(), tx);
+
+        let request = Request::new(id.clone(), method, params);
+        if let Err(error) = self.sender.send(Message::Request(request)).await {
+            self.lock().remove(&id);
+            return Err(error);
+        }
+
+        match timeout(deadline, rx).await {
+            Ok(Ok(result)) => result,
+            // The read loop dropped the waiter: the transport closed.
+            Ok(Err(_)) => Err(Error::TransportClosed),
+            Err(_) => {
+                self.lock().remove(&id);
+                let cancelled = CancelledParams::new(id).into_notification();
+                let _ = self.sender.send(Message::Notification(cancelled)).await;
+                Err(Error::Timeout)
+            }
+        }
+    }
+
+    async fn notify(&self, notification: Notification) -> Result<(), Error> {
+        self.sender.send(Message::Notification(notification)).await
+    }
+}
+
+impl Drop for StdioExchange {
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            reader.abort();
+        }
+    }
+}
+
+/// Routes responses to their waiters until EOF, then fails whatever is left.
+async fn read_loop<R>(mut connection: Connection<R>, pending: Pending)
+where
+    R: AsyncRead + Unpin,
+{
+    while let Some(frame) = connection.recv().await {
+        if let Frame::Message(Message::Response(response)) = frame {
+            let Some(id) = response.id else { continue };
+            let waiter = pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&id);
+            if let Some(waiter) = waiter {
+                let outcome = match response.outcome {
+                    Outcome::Result(value) => Ok(value),
+                    Outcome::Error(error) => Err(Error::from(error)),
+                };
+                let _ = waiter.send(outcome);
+            }
+        }
+        // Notifications, server-sent requests (forbidden) and undecodable lines
+        // are ignored: this client only consumes responses for now.
+    }
+
+    let mut pending = pending
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (_, waiter) in pending.drain() {
+        let _ = waiter.send(Err(Error::TransportClosed));
+    }
+}

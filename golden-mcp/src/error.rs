@@ -53,6 +53,22 @@ pub enum Error {
     #[error("transport closed")]
     TransportClosed,
 
+    /// An HTTP peer answered with a failure status and no JSON-RPC error body.
+    ///
+    /// A failure status that *does* carry a JSON-RPC error is reported as
+    /// [`Error::Protocol`] instead, so callers can act on the code.
+    #[error("HTTP {status}: {message}")]
+    Http {
+        /// The HTTP status code returned.
+        status: u16,
+        /// The response body, or a description when it could not be read.
+        message: String,
+    },
+
+    /// The HTTP client could not reach the peer or complete the exchange.
+    #[error("network error: {0}")]
+    Network(String),
+
     /// A message was sent in a direction the MCP stdio profile forbids:
     /// clients must not send responses, servers must not send requests.
     #[error("a {role} cannot send a {kind}")]

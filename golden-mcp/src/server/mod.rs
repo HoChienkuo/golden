@@ -23,6 +23,9 @@
 //! ```
 
 mod handler;
+/// The Streamable HTTP transport, when the `http-server` feature is enabled.
+#[cfg(feature = "http-server")]
+pub mod http;
 mod legacy;
 mod run;
 

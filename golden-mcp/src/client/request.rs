@@ -1,57 +1,44 @@
-//! The client core: correlating requests with responses over a transport.
+//! The client core: dialect negotiation and method shaping over a transport.
 //!
-//! A background read loop owns the [`Connection`] and routes each response to
-//! the request waiting on it, keyed by id through a one-shot channel. Callers
-//! send requests through the public methods, which allocate an id, register a
-//! one-shot, and wait under a deadline; on timeout the waiter is removed and
-//! `notifications/cancelled` is sent. Read EOF fails every pending request with
-//! [`Error::TransportClosed`].
+//! Protocol logic lives here; getting bytes to the peer belongs to an
+//! [`Exchange`](super::exchange::Exchange). Stdio correlates ids over one
+//! long-lived connection, while Streamable HTTP carries each request in its own
+//! POST — both satisfy the same seam, so this code is written once.
 //!
 //! Protocol dialect is resolved once per connection ([`Mode`]): the stateless
 //! revision declares version and capabilities in every request's `_meta`, while
 //! the legacy `2025-06-18` revision negotiates them through `initialize` and
 //! then sends bare parameters. After resolution, each method shapes its params
-//! and reads results accordingly; the correlation machinery is shared.
+//! and reads results accordingly.
 //!
-//! The client never writes responses (the transport enforces that), and a server
-//! must not write requests, so any request or undecodable line arriving here is
-//! ignored. Server notifications are not consumed yet; subscription handling is
-//! future work.
+//! Server notifications are not consumed yet; subscription handling is future
+//! work.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::io::AsyncRead;
-use tokio::sync::{OnceCell, oneshot};
-use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::sync::OnceCell;
 
 use super::RemoteTool;
+use super::exchange::{Exchange, StdioExchange};
 use crate::Error;
-use crate::protocol::jsonrpc::{
-    INVALID_PARAMS, INVALID_REQUEST, Id, METHOD_NOT_FOUND, Message, Outcome, Request,
-};
+use crate::protocol::jsonrpc::{INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND};
 use crate::protocol::legacy::{
     InitializeParams, InitializeResult, LEGACY_PROTOCOL_VERSION, METHOD_INITIALIZE,
     initialized_notification,
 };
-use crate::protocol::notifications::CancelledParams;
 use crate::protocol::types::{
     CacheHint, CallToolParams, CallToolResult, DiscoverResult, Implementation, ListToolsResult,
     METHOD_CALL_TOOL, METHOD_DISCOVER, METHOD_LIST_TOOLS, PROTOCOL_VERSION, PaginatedParams,
     RequestMeta, RequestParams, ResultMeta, ResultType,
 };
-use crate::transport::{Connection, Frame, Sender};
+use crate::transport::Connection;
 
 /// How long a request waits for its response unless [`Client::with_timeout`] says otherwise.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The waiters for in-flight requests, keyed by the id the response must echo.
-type Pending = Arc<Mutex<HashMap<Id, oneshot::Sender<Result<Value, Error>>>>>;
 
 /// Which protocol dialect the client should speak.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,14 +70,11 @@ struct Resolved {
 /// probes for the stateless revision and falls back to legacy `initialize`
 /// negotiation; pin the dialect with [`Client::with_mode`].
 pub struct Client {
-    sender: Sender,
-    pending: Pending,
-    next_id: AtomicI64,
+    exchange: Arc<dyn Exchange>,
     timeout: Duration,
     info: Implementation,
     mode: Mode,
     resolved: OnceCell<Resolved>,
-    reader: Option<JoinHandle<()>>,
 }
 
 impl Client {
@@ -101,18 +85,17 @@ impl Client {
     where
         R: AsyncRead + Unpin + Send + 'static,
     {
-        let sender = connection.sender();
-        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-        let reader = tokio::spawn(read_loop(connection, Arc::clone(&pending)));
+        Self::from_exchange(Arc::new(StdioExchange::new(connection)))
+    }
+
+    /// Builds a client over an arbitrary transport implementation.
+    pub(crate) fn from_exchange(exchange: Arc<dyn Exchange>) -> Self {
         Self {
-            sender,
-            pending,
-            next_id: AtomicI64::new(1),
+            exchange,
             timeout: DEFAULT_TIMEOUT,
             info: Implementation::new("golden-mcp", env!("CARGO_PKG_VERSION")),
             mode: Mode::Auto,
             resolved: OnceCell::new(),
-            reader: Some(reader),
         }
     }
 
@@ -260,6 +243,15 @@ impl Client {
                     Err(Error::Protocol { code, .. }) if code == METHOD_NOT_FOUND => {
                         self.handshake().await
                     }
+                    // Over HTTP a pre-2026-07-28 server rejects the modern probe
+                    // with a bare 4xx and no recognizable JSON-RPC error body,
+                    // which surfaces as `Error::Http`. A modern server's 400/404
+                    // always carries a JSON-RPC error and is handled above, so it
+                    // never reaches this arm.
+                    Err(Error::Http {
+                        status: 400 | 404 | 405,
+                        ..
+                    }) => self.handshake().await,
                     Err(error) => Err(error),
                 }
             }
@@ -275,9 +267,7 @@ impl Client {
         let init: InitializeResult = serde_json::from_value(value)?;
         match init.protocol_version.as_str() {
             LEGACY_PROTOCOL_VERSION => {
-                self.sender
-                    .send(Message::Notification(initialized_notification()))
-                    .await?;
+                self.exchange.notify(initialized_notification()).await?;
                 Ok(Resolved {
                     legacy: true,
                     init: Some(init),
@@ -299,87 +289,17 @@ impl Client {
         }
     }
 
-    /// Sends a request and waits for its response under the configured deadline.
+    /// Sends a request through the transport under the configured deadline.
     ///
-    /// Parameters arrive already shaped for the resolved dialect; this layer
-    /// only correlates ids and enforces the timeout.
+    /// Parameters arrive already shaped for the resolved dialect; id allocation
+    /// and correlation belong to the [`Exchange`].
     async fn send_request(&self, method: &str, params: Map<String, Value>) -> Result<Value, Error> {
-        let id = Id::Number(self.next_id.fetch_add(1, Ordering::Relaxed));
-        let (tx, rx) = oneshot::channel();
-        self.lock().insert(id.clone(), tx);
-
-        let request = Request::new(id.clone(), method, params);
-        if let Err(error) = self.sender.send(Message::Request(request)).await {
-            self.lock().remove(&id);
-            return Err(error);
-        }
-
-        match timeout(self.timeout, rx).await {
-            Ok(Ok(result)) => result,
-            // The read loop dropped the waiter: the transport closed.
-            Ok(Err(_)) => Err(Error::TransportClosed),
-            Err(_) => {
-                self.lock().remove(&id);
-                let cancelled = CancelledParams::new(id).into_notification();
-                let _ = self.sender.send(Message::Notification(cancelled)).await;
-                Err(Error::Timeout)
-            }
-        }
+        self.exchange.request(method, params, self.timeout).await
     }
 
     /// The request `_meta` declaring this client's version and identity.
     fn meta(&self) -> RequestMeta {
         RequestMeta::new().with_client_info(self.info.clone())
-    }
-
-    /// Locks the waiter map, recovering from a poisoned lock rather than
-    /// panicking: a panic elsewhere must not wedge every later request.
-    fn lock(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<Id, oneshot::Sender<Result<Value, Error>>>> {
-        self.pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        if let Some(reader) = self.reader.take() {
-            reader.abort();
-        }
-    }
-}
-
-/// Routes responses to their waiters until EOF, then fails whatever is left.
-async fn read_loop<R>(mut connection: Connection<R>, pending: Pending)
-where
-    R: AsyncRead + Unpin,
-{
-    while let Some(frame) = connection.recv().await {
-        if let Frame::Message(Message::Response(response)) = frame {
-            let Some(id) = response.id else { continue };
-            let waiter = pending
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&id);
-            if let Some(waiter) = waiter {
-                let outcome = match response.outcome {
-                    Outcome::Result(value) => Ok(value),
-                    Outcome::Error(error) => Err(Error::from(error)),
-                };
-                let _ = waiter.send(outcome);
-            }
-        }
-        // Notifications, server-sent requests (forbidden) and undecodable lines
-        // are ignored: this client only consumes responses for now.
-    }
-
-    let mut pending = pending
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    for (_, waiter) in pending.drain() {
-        let _ = waiter.send(Err(Error::TransportClosed));
     }
 }
 
@@ -471,6 +391,7 @@ mod integration {
     use crate::transport::Role;
     use serde_json::json;
     use tokio::io::{duplex, split};
+    use tokio::task::JoinHandle;
 
     struct Echo;
 
@@ -729,12 +650,14 @@ mod integration {
 #[cfg(test)]
 mod legacy_peer {
     use super::*;
-    use crate::protocol::jsonrpc::{INTERNAL_ERROR, Response, RpcError};
+    use crate::protocol::jsonrpc::{INTERNAL_ERROR, Message, Response, RpcError};
     use crate::protocol::types::{ServerCapabilities, ToolsCapability};
     use crate::tool::Tool;
-    use crate::transport::Role;
+    use crate::transport::{Frame, Role};
     use serde_json::json;
+    use std::sync::Mutex;
     use tokio::io::{duplex, split};
+    use tokio::task::JoinHandle;
 
     /// Everything the peer received, in arrival order, as raw JSON.
     type Seen = Arc<Mutex<Vec<Value>>>;

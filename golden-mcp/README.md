@@ -20,6 +20,10 @@ MCP SDK dependency.
   them. Each remote tool implements the kernel `Tool` contract, so it plugs
   straight into `golden-agent`'s `ToolSet` with no adapter code. Requests time
   out and are cancelled automatically.
+- **Streamable HTTP** — Both ends also speak the `2026-07-28` Streamable HTTP
+  transport (opt-in): the server mounts a POST-only endpoint that merges into any
+  axum router, and the client consumes a remote HTTP endpoint. SSE is handled by
+  `axum` and `eventsource-stream`, never hand-written.
 - **Tool macro host** — An application that depends only on `golden-mcp` can
   register tools with `#[tool]`, exactly like one depending on `golden-agent`.
 
@@ -96,13 +100,74 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 A runnable pair of binaries lives in
 [`examples/agent-with-mcp`](../examples/agent-with-mcp).
 
+### Serve and consume over HTTP
+
+Streamable HTTP is opt-in so stdio-only users pull in neither axum nor reqwest.
+Enable the `http` feature (or just `http-server` / `http-client`):
+
+```toml
+[dependencies]
+golden-mcp = { version = "0.1", features = ["http"] }
+golden-boot = "0.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+The server returns an axum `Router`. Merge it into a Golden application through
+the kernel's router-merge hook, so MCP and ordinary web routes share one port:
+
+```rust
+use std::sync::Arc;
+use golden_mcp::server::{Server, http};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let server = Arc::new(Server::from_registered()?);
+    // `run_with` builds the runtime, assembles macro routes, then lets you extend
+    // the router before serving. The merged MCP router is not route-validated.
+    golden_boot::run_with(8080, async {}, |router| {
+        router.merge(http::router(server))
+    })?;
+    Ok(())
+}
+```
+
+The endpoint mounts at `/mcp` and accepts **POST only**; GET and DELETE answer
+`405`. This revision has no sessions and no standalone stream. By default any
+request carrying an `Origin` header is refused (`403`), which blocks DNS-rebinding
+against a locally bound server; allow specific origins with
+`HttpConfig::with_allowed_origins`. Requests are answered as a single JSON object,
+or as an SSE stream scoped to the request when `HttpConfig::with_streaming(true)`
+is set. Use `http::router_with(server, config)` to apply a configuration.
+
+The client accepts either response shape automatically:
+
+```rust
+use std::sync::Arc;
+use golden_mcp::client::Client;
+
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+let client = Arc::new(Client::http("http://127.0.0.1:8080/mcp")?);
+let tools = client.tools().await?;
+# Ok(())
+# }
+```
+
+Supply a configured `reqwest::Client` (authorization headers, proxy, custom TLS
+roots) with `Client::http_with`. The `mcp-weather-http` binary in
+[`examples/agent-with-mcp`](../examples/agent-with-mcp) serves the weather tools
+over HTTP; set `MCP_HTTP_URL` to make the agent example consume them.
+
 ## Feature flags
 
 | Feature | Effect |
 | --- | --- |
-| `all` (default) | Both halves. |
+| `all` (default) | Both halves over stdio. |
 | `server` | Only the server and the stdio server transport. |
 | `client` | Only the client, remote tools, and the stdio child-process transport. |
+| `http-server` | Adds the Streamable HTTP server (`server` + axum). |
+| `http-client` | Adds the Streamable HTTP client (`client` + reqwest + eventsource-stream). |
+| `http` | Both HTTP halves. |
+
+HTTP is additive and opt-in: the default build carries no axum or reqwest.
 
 ```toml
 golden-mcp = { version = "0.1", default-features = false, features = ["client"] }
@@ -119,19 +184,26 @@ transport/protocol failure becomes `ToolError::Other` wrapping the typed
 ## Scope and roadmap
 
 Implemented: the tool surface (`server/discover`, `tools/list`, `tools/call`)
-over stdio, on both ends, plus legacy `initialize` compatibility with
-`2025-06-18` peers.
+over stdio and Streamable HTTP, on both ends, plus legacy `initialize`
+compatibility with `2025-06-18` peers.
 
 The client negotiates once per connection: it probes `server/discover` and falls
 back to the `initialize` handshake when the server does not know that method.
 Pin a dialect with `Client::with_mode(Mode::Stateless | Mode::Legacy)`, or reach
-it through `StdioClient::spawn_with`. The server answers `initialize` by
+it through `StdioClient::spawn_with`. The stdio server answers `initialize` by
 negotiating down to `2025-06-18` and keeps session state in `serve`, so the same
 tool logic serves both revisions.
 
+Over HTTP the dialect split is asymmetric: this crate's HTTP **server** speaks
+only `2026-07-28` (the stateless revision has no handshake), while the HTTP
+**client** still negotiates down to a third-party `2025-06-18` HTTP server. A
+`Mode::Legacy` client pointed at this crate's HTTP server therefore receives
+`400 unsupported_version`; legacy interoperability on the server side is
+stdio-only.
+
 Not yet implemented:
 
-- [ ] Streamable HTTP transport
+- [ ] `x-mcp-header` / `Mcp-Param-*` mirroring and invalid-tool rejection
 - [ ] Subscriptions (`subscriptions/listen`) and change notifications
 - [ ] Multi round-trip `input_required` (elicitation) flows
 - [ ] Resources, prompts, and completions

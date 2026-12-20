@@ -17,6 +17,9 @@ Agent 调用它们与调用本地工具完全一致。
 - **客户端** — 把 MCP 服务器作为子进程启动，列出并调用其工具。每个远端工具都实现
   内核 `Tool` 契约，无需任何适配代码即可接入 `golden-agent` 的 `ToolSet`。
   请求超时后会自动取消。
+- **Streamable HTTP** — 两端还支持 `2026-07-28` 的 Streamable HTTP 传输（按需启用）：
+  服务端挂载一个仅接受 POST 的端点，可合并进任意 axum router；客户端消费远端 HTTP
+  端点。SSE 由 `axum` 与 `eventsource-stream` 处理，绝不手写帧。
 - **工具宏宿主** — 只依赖 `golden-mcp` 的应用也能用 `#[tool]` 注册工具，
   与依赖 `golden-agent` 的应用完全一样。
 
@@ -93,13 +96,71 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 可直接运行的双二进制示例见
 [`examples/agent-with-mcp`](../examples/agent-with-mcp)。
 
+### 通过 HTTP 暴露与消费
+
+Streamable HTTP 按需启用，只用 stdio 的用户不会引入 axum 或 reqwest。
+启用 `http` feature（或单独的 `http-server` / `http-client`）：
+
+```toml
+[dependencies]
+golden-mcp = { version = "0.1", features = ["http"] }
+golden-boot = "0.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+服务端返回一个 axum `Router`。通过内核的 router-merge 钩子把它合并进 Golden 应用，
+让 MCP 与普通 web 路由共用一个端口：
+
+```rust
+use std::sync::Arc;
+use golden_mcp::server::{Server, http};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let server = Arc::new(Server::from_registered()?);
+    // `run_with` 构建运行时、装配宏路由，然后在服务前让你扩展 router。
+    // 合并进来的 MCP router 不参与路由校验。
+    golden_boot::run_with(8080, async {}, |router| {
+        router.merge(http::router(server))
+    })?;
+    Ok(())
+}
+```
+
+端点默认挂载在 `/mcp`，**仅接受 POST**；GET 与 DELETE 返回 `405`。该修订版没有会话，
+也没有独立流。默认拒绝任何携带 `Origin` 头的请求（`403`），以阻断针对本地绑定服务器的
+DNS-rebinding 攻击；可用 `HttpConfig::with_allowed_origins` 放行特定来源。请求默认以单个
+JSON 对象应答，设置 `HttpConfig::with_streaming(true)` 后则以限定于该请求的 SSE 流应答。
+用 `http::router_with(server, config)` 应用配置。
+
+客户端会自动接受两种应答形态：
+
+```rust
+use std::sync::Arc;
+use golden_mcp::client::Client;
+
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+let client = Arc::new(Client::http("http://127.0.0.1:8080/mcp")?);
+let tools = client.tools().await?;
+# Ok(())
+# }
+```
+
+用 `Client::http_with` 传入自行配置的 `reqwest::Client`（授权头、代理、自定义 TLS 根）。
+[`examples/agent-with-mcp`](../examples/agent-with-mcp) 中的 `mcp-weather-http` 二进制
+通过 HTTP 提供天气工具；设置 `MCP_HTTP_URL` 即可让 agent 示例消费它们。
+
 ## Feature 开关
 
 | Feature | 作用 |
 | --- | --- |
-| `all`（默认） | 同时启用两端。 |
+| `all`（默认） | 两端，走 stdio。 |
 | `server` | 仅服务端与 stdio 服务端传输。 |
 | `client` | 仅客户端、远端工具与 stdio 子进程传输。 |
+| `http-server` | 增加 Streamable HTTP 服务端（`server` + axum）。 |
+| `http-client` | 增加 Streamable HTTP 客户端（`client` + reqwest + eventsource-stream）。 |
+| `http` | 同时启用 HTTP 两端。 |
+
+HTTP 是叠加且按需启用的：默认构建不含 axum 或 reqwest。
 
 ```toml
 golden-mcp = { version = "0.1", default-features = false, features = ["client"] }
@@ -114,17 +175,22 @@ golden-mcp = { version = "0.1", default-features = false, features = ["client"] 
 
 ## 范围与规划
 
-已实现：stdio 之上、两端的工具面（`server/discover`、`tools/list`、`tools/call`），
-以及与 `2025-06-18` 对端兼容的旧版 `initialize`。
+已实现：stdio 与 Streamable HTTP 之上、两端的工具面（`server/discover`、`tools/list`、
+`tools/call`），以及与 `2025-06-18` 对端兼容的旧版 `initialize`。
 
 客户端每条连接只协商一次：先探测 `server/discover`，若服务器不认识该方法则回退到
 `initialize` 握手。可用 `Client::with_mode(Mode::Stateless | Mode::Legacy)` 固定方言，
-或通过 `StdioClient::spawn_with` 设置。服务器在应答 `initialize` 时协商降级到
+或通过 `StdioClient::spawn_with` 设置。stdio 服务端在应答 `initialize` 时协商降级到
 `2025-06-18`，会话状态保存在 `serve` 中，因此同一套工具逻辑同时服务两个修订版。
+
+HTTP 上的方言支持是不对称的：本 crate 的 HTTP **服务端**只讲 `2026-07-28`（无状态修订版
+没有握手），而 HTTP **客户端**仍能向下协商到第三方的 `2025-06-18` HTTP 服务器。因此把
+`Mode::Legacy` 客户端指向本 crate 的 HTTP 服务端会收到 `400 unsupported_version`；
+服务端的旧版互操作仅限 stdio。
 
 尚未实现：
 
-- [ ] Streamable HTTP 传输
+- [ ] `x-mcp-header` / `Mcp-Param-*` 镜像与非法工具剔除
 - [ ] 订阅（`subscriptions/listen`）与变更通知
 - [ ] 多轮 `input_required`（elicitation）流程
 - [ ] Resources、prompts 与 completions
