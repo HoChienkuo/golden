@@ -920,6 +920,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tower",
  "validator",
 ]
 
@@ -2621,6 +2622,28 @@ name = "toml_writer"
 version = "1.1.2+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
+
+[[package]]
+name = "tool-host-multiple"
+version = "0.0.0"
+dependencies = [
+ "golden-agent",
+ "golden-mcp",
+]
+
+[[package]]
+name = "tool-host-renamed"
+version = "0.0.0"
+dependencies = [
+ "golden-mcp",
+]
+
+[[package]]
+name = "tool-host-standalone"
+version = "0.0.0"
+dependencies = [
+ "golden-mcp",
+]
 
 [[package]]
 name = "tower"

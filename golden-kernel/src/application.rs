@@ -91,10 +91,18 @@ where
                 source: Box::new(source),
             })?;
 
-        let router = create_router(&state)?;
-        let router = extend(router);
-        serve(port, router).await
+        serve(port, assemble_router(&state, extend)?).await
     })
+}
+
+fn assemble_router<S>(
+    state: &S,
+    extend: impl FnOnce(Router) -> Router,
+) -> Result<Router, ApplicationError>
+where
+    S: Any + Clone + Send + Sync + 'static,
+{
+    create_router(state).map(extend)
 }
 
 async fn serve(port: u16, router: Router) -> Result<(), ApplicationError> {
@@ -162,10 +170,11 @@ mod tests {
     use axum::{
         body::{Body, to_bytes},
         extract::State,
-        handler::Handler,
         http::{Request, StatusCode},
         routing::get,
     };
+
+    use tower::ServiceExt;
 
     #[derive(Clone)]
     struct TestState {
@@ -209,62 +218,36 @@ mod tests {
         "extra"
     }
 
-    fn identity(router: Router) -> Router {
-        router
-    }
-
-    // `tower` is not a dependency of this crate, so the merged router cannot
-    // be driven as a service here. These tests assert that assembly and
-    // merging succeed and that both handlers respond when invoked through
-    // axum's public `Handler` trait; they do not exercise router dispatch.
-    #[tokio::test]
-    async fn extend_merges_extra_routes_into_the_assembled_router() {
-        let state = TestState {
-            greeting: "registered",
-        };
-
-        let router = create_router(&state).expect("route assembly succeeds");
-        let merged: Router = router.merge(Router::new().route("/extra", get(extra_handler)));
-
-        let request = Request::builder()
-            .uri("/registered")
-            .body(Body::empty())
-            .unwrap();
-        let response = registered_handler.call(request, state.clone()).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(body, "registered");
-
-        let request = Request::builder()
-            .uri("/extra")
-            .body(Body::empty())
-            .unwrap();
-        let response = extra_handler.call(request, ()).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(body, "extra");
-
-        drop(merged);
+    async fn assert_get(router: &Router, path: &str, status: StatusCode, expected: &str) {
+        let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status, "GET {path}");
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(body, expected, "GET {path}");
     }
 
     #[tokio::test]
-    async fn identity_extension_keeps_the_assembled_router() {
+    async fn extension_preserves_registered_state_and_serves_extra_routes() {
         let state = TestState {
-            greeting: "registered",
+            greeting: "from state",
         };
+        let router = assemble_router(&state, |router| {
+            router.merge(Router::new().route("/extra", get(extra_handler)))
+        })
+        .unwrap();
 
-        let router = create_router(&state).expect("route assembly succeeds");
-        let unchanged: Router = identity(router);
+        assert_get(&router, "/registered", StatusCode::OK, "from state").await;
+        assert_get(&router, "/extra", StatusCode::OK, "extra").await;
+    }
 
-        let request = Request::builder()
-            .uri("/registered")
-            .body(Body::empty())
-            .unwrap();
-        let response = registered_handler.call(request, state).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(body, "registered");
+    #[tokio::test]
+    async fn identity_extension_serves_only_registered_routes() {
+        let state = TestState {
+            greeting: "original",
+        };
+        let router = assemble_router(&state, std::convert::identity).unwrap();
 
-        drop(unchanged);
+        assert_get(&router, "/registered", StatusCode::OK, "original").await;
+        assert_get(&router, "/extra", StatusCode::NOT_FOUND, "").await;
     }
 }

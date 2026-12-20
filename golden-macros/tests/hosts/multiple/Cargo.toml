@@ -1,0 +1,13 @@
+[package]
+name = "tool-host-multiple"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[[test]]
+name = "multiple"
+path = "host.rs"
+
+[dev-dependencies]
+agent-host = { package = "golden-agent", path = "../../../../golden-agent" }
+golden-mcp = { path = "../../../../golden-mcp" }

@@ -9,7 +9,9 @@ members = [
     "golden-macros",
     "golden-tools",
     "golden-agent",
-    "golden-mcp"]
+    "golden-mcp",
+    "golden-macros/tests/hosts/*",
+]
 
 [workspace.package]
 version = "0.1.14"
@@ -44,6 +46,7 @@ syn = {
 }
 proc-macro-crate = "3"
 trybuild = "1"
+tower = { version = "0.5", features = ["util"] }
 serde = {
     version = "1",
     features = ["derive"],
