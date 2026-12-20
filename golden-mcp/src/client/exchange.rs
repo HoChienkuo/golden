@@ -41,6 +41,21 @@ pub(crate) trait Exchange: Send + Sync {
 
     /// Sends a notification, which expects no response.
     async fn notify(&self, notification: Notification) -> Result<(), Error>;
+
+    /// Whether this transport requires `x-mcp-header` annotations to be honored.
+    ///
+    /// Only Streamable HTTP mirrors arguments into headers, so only there must an
+    /// invalid annotation exclude a tool from listing. Stdio may ignore them.
+    fn mirrors_headers(&self) -> bool {
+        false
+    }
+
+    /// Caches an advertised schema for transports that mirror arguments.
+    ///
+    /// A call's parameter headers can only be derived from the tool's
+    /// `inputSchema`, which arrives with the listing rather than the call. Stdio
+    /// has no use for it and drops it.
+    fn remember_schema(&self, _name: &str, _schema: &Value) {}
 }
 
 /// The waiters for in-flight stdio requests, keyed by the id the response echoes.

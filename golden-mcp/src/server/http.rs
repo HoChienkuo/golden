@@ -44,9 +44,10 @@ use futures_util::stream;
 use serde_json::Value;
 
 use super::Server;
+use crate::protocol::headers::{HeaderParam, header_params, is_safe_integer};
 use crate::protocol::http::{
-    HEADER_ACCEL_BUFFERING, HEADER_METHOD, HEADER_NAME, HEADER_PROTOCOL_VERSION,
-    decode_header_value,
+    HEADER_ACCEL_BUFFERING, HEADER_METHOD, HEADER_NAME, HEADER_PARAM_PREFIX,
+    HEADER_PROTOCOL_VERSION, decode_header_value,
 };
 use crate::protocol::jsonrpc::{
     HEADER_MISMATCH, METHOD_NOT_FOUND, Message, Outcome, PARSE_ERROR, Request, Response, RpcError,
@@ -182,7 +183,7 @@ async fn handle_post(
         Message::Request(request) => request,
     };
 
-    if let Err(error) = validate_headers(&headers, &request) {
+    if let Err(error) = validate_headers(&headers, &request, &state.server) {
         return json_error(StatusCode::BAD_REQUEST, error);
     }
 
@@ -223,7 +224,11 @@ fn check_origin(headers: &HeaderMap, config: &HttpConfig) -> Result<(), RpcError
 /// Order matters: a version that disagrees with the body is a header mismatch,
 /// while a version that agrees but is unsupported is an unsupported-version
 /// error listing what this server does speak.
-fn validate_headers(headers: &HeaderMap, request: &Request) -> Result<(), RpcError> {
+fn validate_headers(
+    headers: &HeaderMap,
+    request: &Request,
+    server: &Server,
+) -> Result<(), RpcError> {
     let version = required_header(headers, HEADER_PROTOCOL_VERSION)?;
     let body_version = request
         .params
@@ -289,8 +294,107 @@ fn validate_headers(headers: &HeaderMap, request: &Request) -> Result<(), RpcErr
                 ),
             ));
         }
+        validate_param_headers(headers, request, server)?;
     }
     Ok(())
+}
+
+/// Enforces the `Mcp-Param-*` agreement for a call's designated arguments.
+///
+/// A header the tool designates must be present exactly when the argument carries
+/// a value, and must agree with it after decoding. An unrecognized `Mcp-Param-*`
+/// header is forwarded and ignored, as HTTP semantics require of an intermediary;
+/// only a *recognized* one is validated.
+fn validate_param_headers(
+    headers: &HeaderMap,
+    request: &Request,
+    server: &Server,
+) -> Result<(), RpcError> {
+    let params = request.params.as_ref();
+    let Some(name) = params
+        .and_then(|params| params.get("name"))
+        .and_then(Value::as_str)
+    else {
+        return Ok(());
+    };
+    let Some(schema) = server.input_schema(name) else {
+        // An unknown tool is the handler's error to report, not a header problem.
+        return Ok(());
+    };
+    // A schema this server itself advertises should always be valid; if it is not,
+    // no header can be demanded from it, so nothing is enforced.
+    let Ok(designated) = header_params(&schema) else {
+        return Ok(());
+    };
+    let empty = Value::Object(serde_json::Map::new());
+    let arguments = params
+        .and_then(|params| params.get("arguments"))
+        .unwrap_or(&empty);
+
+    for param in designated {
+        let header = format!("{HEADER_PARAM_PREFIX}{}", param.name);
+        let body_value = param.value_in(arguments);
+        let found = headers.get(header.as_str());
+        match (found, body_value) {
+            (None, None) => continue,
+            (None, Some(_)) => {
+                return Err(RpcError::new(
+                    HEADER_MISMATCH,
+                    format!("required header `{header}` is missing"),
+                ));
+            }
+            (Some(_), None) => {
+                return Err(RpcError::new(
+                    HEADER_MISMATCH,
+                    format!(
+                        "Header mismatch: {header} is present but the argument is \
+                         absent or null"
+                    ),
+                ));
+            }
+            (Some(raw), Some(expected)) => {
+                let raw = raw.to_str().map_err(|_| {
+                    RpcError::new(
+                        HEADER_MISMATCH,
+                        format!("header `{header}` is not valid ASCII"),
+                    )
+                })?;
+                let decoded = decode_header_value(raw).ok_or_else(|| {
+                    RpcError::new(
+                        HEADER_MISMATCH,
+                        format!("{header} header is not valid Base64 sentinel encoding"),
+                    )
+                })?;
+                if !agrees(&decoded, expected) {
+                    return Err(RpcError::new(
+                        HEADER_MISMATCH,
+                        format!(
+                            "Header mismatch: {header} header value '{decoded}' \
+                             does not match body value '{expected}'"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a decoded header value agrees with the argument it mirrors.
+///
+/// Integers compare numerically, so `42.0` in the body matches a `42` header; the
+/// specification asks for this because JSON numbers carry no int/float distinction.
+fn agrees(decoded: &str, expected: &Value) -> bool {
+    if let Some(int) = expected.as_i64() {
+        return is_safe_integer(int)
+            && decoded.parse::<i64>().is_ok_and(|mirrored| mirrored == int);
+    }
+    if let Some(float) = expected.as_f64()
+        && let Ok(mirrored) = decoded.parse::<f64>()
+    {
+        return mirrored == float;
+    }
+    HeaderParam::render(expected).is_some_and(|rendered| rendered == decoded)
 }
 
 /// Reads a required header as a string, reporting a mismatch when absent.
@@ -655,6 +759,233 @@ mod tests {
         // a header mismatch: proof the header was decoded and matched.
         let value = body_json(response).await;
         assert_ne!(value["error"]["code"], HEADER_MISMATCH);
+    }
+
+    /// A tool designating two of its arguments for header mirroring.
+    struct Sql;
+
+    #[async_trait]
+    impl Tool for Sql {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new(
+                "execute_sql",
+                "Run a query.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "region": { "type": "string", "x-mcp-header": "Region" },
+                        "limit": { "type": "integer", "x-mcp-header": "Limit" },
+                        "dry": { "type": "boolean", "x-mcp-header": "Dry" },
+                        "query": { "type": "string" }
+                    }
+                }),
+            )
+        }
+
+        async fn call(&self, _args: Value) -> Result<String, ToolError> {
+            Ok("rows".to_owned())
+        }
+    }
+
+    fn sql_state() -> Arc<HttpState> {
+        Arc::new(HttpState {
+            server: Arc::new(Server::new(vec![Arc::new(Sql)]).unwrap()),
+            config: HttpConfig::new(),
+        })
+    }
+
+    /// A `tools/call` body for `execute_sql` with the given arguments.
+    fn sql_body(arguments: Value) -> Bytes {
+        Bytes::from(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": METHOD_CALL_TOOL,
+                "params": {
+                    "name": "execute_sql",
+                    "arguments": arguments,
+                    "_meta": {
+                        META_PROTOCOL_VERSION: PROTOCOL_VERSION,
+                        "io.modelcontextprotocol/clientCapabilities": {}
+                    }
+                }
+            })
+            .to_string(),
+        )
+    }
+
+    /// Adds a mirrored parameter header, encoding it as a client would.
+    fn with_param(mut headers: HeaderMap, suffix: &str, value: &str) -> HeaderMap {
+        headers.insert(
+            axum::http::HeaderName::from_bytes(format!("{HEADER_PARAM_PREFIX}{suffix}").as_bytes())
+                .unwrap(),
+            encode_header_value(value).parse().unwrap(),
+        );
+        headers
+    }
+
+    #[tokio::test]
+    async fn matching_param_headers_are_accepted() {
+        let h = headers(METHOD_CALL_TOOL, Some("execute_sql"));
+        let h = with_param(h, "Region", "us-west1");
+        let h = with_param(h, "Limit", "42");
+        let h = with_param(h, "Dry", "true");
+        let body = sql_body(json!({
+            "region": "us-west1", "limit": 42, "dry": true, "query": "SELECT 1"
+        }));
+        let response = handle_post(State(sql_state()), h, body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(response).await["result"]["content"][0]["text"],
+            "rows"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_designated_header_is_a_mismatch() {
+        let h = headers(METHOD_CALL_TOOL, Some("execute_sql"));
+        let body = sql_body(json!({ "region": "us-west1", "query": "SELECT 1" }));
+        let response = handle_post(State(sql_state()), h, body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let value = body_json(response).await;
+        assert_eq!(value["error"]["code"], HEADER_MISMATCH);
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("mcp-param-Region")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_disagreeing_param_header_is_a_mismatch() {
+        let h = with_param(
+            headers(METHOD_CALL_TOOL, Some("execute_sql")),
+            "Region",
+            "eu-west1",
+        );
+        let body = sql_body(json!({ "region": "us-west1" }));
+        let response = handle_post(State(sql_state()), h, body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(response).await["error"]["code"], HEADER_MISMATCH);
+    }
+
+    #[tokio::test]
+    async fn an_absent_argument_omits_its_header() {
+        // No `region` in the arguments, so no header is owed and none is sent.
+        let response = handle_post(
+            State(sql_state()),
+            headers(METHOD_CALL_TOOL, Some("execute_sql")),
+            sql_body(json!({ "query": "SELECT 1" })),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_null_argument_omits_its_header_but_a_sent_one_is_a_mismatch() {
+        let body = sql_body(json!({ "region": null }));
+        let response = handle_post(
+            State(sql_state()),
+            headers(METHOD_CALL_TOOL, Some("execute_sql")),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let h = with_param(
+            headers(METHOD_CALL_TOOL, Some("execute_sql")),
+            "Region",
+            "us-west1",
+        );
+        let response = handle_post(State(sql_state()), h, body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(response).await["error"]["code"], HEADER_MISMATCH);
+    }
+
+    #[tokio::test]
+    async fn a_base64_encoded_param_is_decoded_before_comparison() {
+        let h = with_param(
+            headers(METHOD_CALL_TOOL, Some("execute_sql")),
+            "Region",
+            "上海",
+        );
+        let response =
+            handle_post(State(sql_state()), h, sql_body(json!({ "region": "上海" }))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn integers_compare_numerically_not_as_strings() {
+        // The body carries 42.0, which JSON cannot distinguish from the integer
+        // 42; the specification asks for a numeric comparison here.
+        let h = with_param(
+            headers(METHOD_CALL_TOOL, Some("execute_sql")),
+            "Limit",
+            "42",
+        );
+        let response = handle_post(State(sql_state()), h, sql_body(json!({ "limit": 42.0 }))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn an_unrecognized_param_header_is_ignored() {
+        let h = with_param(
+            headers(METHOD_CALL_TOOL, Some("execute_sql")),
+            "Tenant",
+            "acme",
+        );
+        let response = handle_post(
+            State(sql_state()),
+            h,
+            sql_body(json!({ "query": "SELECT 1" })),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_param_sentinel_is_a_mismatch() {
+        let mut h = headers(METHOD_CALL_TOOL, Some("execute_sql"));
+        h.insert(
+            axum::http::HeaderName::from_bytes(b"mcp-param-region").unwrap(),
+            "=?base64?not!valid?=".parse().unwrap(),
+        );
+        let response = handle_post(
+            State(sql_state()),
+            h,
+            sql_body(json!({ "region": "us-west1" })),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(response).await["error"]["code"], HEADER_MISMATCH);
+    }
+
+    #[tokio::test]
+    async fn header_names_are_matched_case_insensitively() {
+        let mut h = headers(METHOD_CALL_TOOL, Some("execute_sql"));
+        h.insert(
+            axum::http::HeaderName::from_bytes(b"MCP-PARAM-REGION").unwrap(),
+            "us-west1".parse().unwrap(),
+        );
+        let response = handle_post(
+            State(sql_state()),
+            h,
+            sql_body(json!({ "region": "us-west1" })),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_tool_without_annotations_demands_no_param_headers() {
+        let response = handle_post(
+            State(state()),
+            headers(METHOD_CALL_TOOL, Some("echo")),
+            call_body("echo"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[test]

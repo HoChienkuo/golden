@@ -232,6 +232,15 @@ impl Server {
         }
     }
 
+    /// The advertised `inputSchema` of a tool, when this server exposes it.
+    ///
+    /// The HTTP transport needs it to know which `Mcp-Param-*` headers a call
+    /// owes; an unknown name yields `None` so the call's own lookup reports it.
+    #[cfg(feature = "http-server")]
+    pub(crate) fn input_schema(&self, name: &str) -> Option<Value> {
+        self.tools.get(name).map(|tool| tool.spec().input_schema)
+    }
+
     /// The server identity reported in results and `initialize`.
     pub(crate) fn info(&self) -> &Implementation {
         &self.info

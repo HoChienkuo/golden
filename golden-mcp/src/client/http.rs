@@ -23,6 +23,8 @@
 //! # }
 //! ```
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
@@ -35,19 +37,26 @@ use super::Client;
 use super::exchange::Exchange;
 use crate::Error;
 use crate::async_trait;
+use crate::protocol::headers::{HeaderParam, header_params, is_safe_integer};
 use crate::protocol::http::{
-    ACCEPT_BOTH, CONTENT_TYPE_SSE, HEADER_METHOD, HEADER_NAME, HEADER_PROTOCOL_VERSION,
-    encode_header_value,
+    ACCEPT_BOTH, CONTENT_TYPE_SSE, HEADER_METHOD, HEADER_NAME, HEADER_PARAM_PREFIX,
+    HEADER_PROTOCOL_VERSION, encode_header_value,
 };
 use crate::protocol::jsonrpc::{Id, Message, Notification, Outcome, Request, Response};
 use crate::protocol::legacy::LEGACY_PROTOCOL_VERSION;
-use crate::protocol::types::{META_PROTOCOL_VERSION, PROTOCOL_VERSION};
+use crate::protocol::types::{META_PROTOCOL_VERSION, METHOD_CALL_TOOL, PROTOCOL_VERSION};
 
 /// Streamable HTTP: every message is a POST to one endpoint.
 pub(crate) struct HttpExchange {
     http: reqwest::Client,
     url: String,
     next_id: AtomicI64,
+    /// The schemas of listed tools, so a call can mirror `x-mcp-header` arguments.
+    ///
+    /// Populated by [`Client::tools`](Client::tools); a call made without listing
+    /// first simply carries no parameter headers, since the annotations are only
+    /// knowable from the advertisement.
+    schemas: Mutex<BTreeMap<String, Value>>,
 }
 
 impl Client {
@@ -76,6 +85,7 @@ impl Client {
             http,
             url: url.into(),
             next_id: AtomicI64::new(1),
+            schemas: Mutex::new(BTreeMap::new()),
         }))
     }
 }
@@ -114,6 +124,14 @@ impl Exchange for HttpExchange {
         }
         // A rejected notification may still carry a JSON-RPC error body.
         Err(self.failure(response).await)
+    }
+
+    fn mirrors_headers(&self) -> bool {
+        true
+    }
+
+    fn remember_schema(&self, name: &str, schema: &Value) {
+        self.lock().insert(name.to_owned(), schema.clone());
     }
 }
 
@@ -179,11 +197,77 @@ impl HttpExchange {
             request = request.header(HEADER_NAME, encode_header_value(name));
         }
 
+        for (header, value) in self.param_headers(method, params) {
+            request = request.header(header, value);
+        }
+
         request
             .json(&body)
             .send()
             .await
             .map_err(|error| Error::Network(error.to_string()))
+    }
+
+    /// The `Mcp-Param-*` headers a call owes, from the tool's cached schema.
+    ///
+    /// A parameter absent from the arguments, or present as `null`, omits its
+    /// header rather than sending an empty one. Values are rendered by type and
+    /// then encoded, so non-ASCII cannot inject header syntax.
+    fn param_headers(
+        &self,
+        method: &str,
+        params: Option<&Map<String, Value>>,
+    ) -> Vec<(String, String)> {
+        if method != METHOD_CALL_TOOL {
+            return Vec::new();
+        }
+        let Some(params) = params else {
+            return Vec::new();
+        };
+        let Some(name) = params.get("name").and_then(Value::as_str) else {
+            return Vec::new();
+        };
+        let empty = Value::Object(Map::new());
+        let arguments = params.get("arguments").unwrap_or(&empty);
+        let schema = self.lock().get(name).cloned();
+        let Some(schema) = schema else {
+            return Vec::new();
+        };
+        // Listing already rejected invalid annotations, so a failure here means
+        // the schema changed underneath us; send no parameter headers rather than
+        // guess, and let the server's mismatch report drive a re-list.
+        let Ok(designated) = header_params(&schema) else {
+            return Vec::new();
+        };
+        let mut headers = Vec::new();
+        for param in designated {
+            let Some(value) = param.value_in(arguments) else {
+                continue;
+            };
+            // An out-of-range integer has no faithful header form; omitting it is
+            // safer than mirroring a value an intermediary would round.
+            if let Some(int) = value.as_i64()
+                && !is_safe_integer(int)
+            {
+                continue;
+            }
+            let Some(rendered) = HeaderParam::render(value) else {
+                continue;
+            };
+            headers.push((
+                format!("{HEADER_PARAM_PREFIX}{}", param.name),
+                encode_header_value(&rendered),
+            ));
+        }
+        headers
+    }
+
+    /// Locks the schema cache, recovering from a poisoned lock rather than
+    /// panicking: a panic elsewhere must not wedge every later call.
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Value>> {
+        self.schemas
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The version to declare in the header, which must agree with the body.
@@ -380,6 +464,7 @@ mod integration {
             http: reqwest::Client::new(),
             url,
             next_id: AtomicI64::new(1),
+            schemas: Mutex::new(BTreeMap::new()),
         };
         let mut params = Map::new();
         params.insert(
@@ -611,6 +696,360 @@ mod integration {
         );
 
         handle.abort();
+    }
+
+    /// A tool whose arguments are designated for header mirroring.
+    struct Sql;
+
+    #[async_trait]
+    impl Tool for Sql {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new(
+                "execute_sql",
+                "Run a query.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "region": { "type": "string", "x-mcp-header": "Region" },
+                        "limit": { "type": "integer", "x-mcp-header": "Limit" },
+                        "dry": { "type": "boolean", "x-mcp-header": "Dry" },
+                        "nested": {
+                            "type": "object",
+                            "properties": {
+                                "tenant": { "type": "string", "x-mcp-header": "Tenant" }
+                            }
+                        },
+                        "query": { "type": "string" }
+                    }
+                }),
+            )
+        }
+
+        async fn call(&self, _args: Value) -> Result<String, ToolError> {
+            Ok("rows".to_owned())
+        }
+    }
+
+    /// A tool whose annotation is invalid: `number` may not be mirrored.
+    struct BadHeader;
+
+    #[async_trait]
+    impl Tool for BadHeader {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new(
+                "bad_header",
+                "Invalid annotation.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "ratio": { "type": "number", "x-mcp-header": "Ratio" }
+                    }
+                }),
+            )
+        }
+
+        async fn call(&self, _args: Value) -> Result<String, ToolError> {
+            Ok("never listed".to_owned())
+        }
+    }
+
+    #[tokio::test]
+    async fn designated_arguments_are_mirrored_and_accepted_by_our_server() {
+        let server = Server::new(vec![Arc::new(Sql) as Arc<dyn Tool>]).unwrap();
+        let (url, handle) = spawn_http(server, HttpConfig::new()).await;
+        let client = Arc::new(Client::http(url).unwrap());
+        let tools = client.tools().await.unwrap();
+        assert_eq!(tools.len(), 1);
+
+        // The server validates every designated header against the body, so a
+        // successful call proves the client mirrored them correctly.
+        let text = tools[0]
+            .call(json!({
+                "region": "us-west1",
+                "limit": 42,
+                "dry": true,
+                "nested": { "tenant": "acme" },
+                "query": "SELECT 1"
+            }))
+            .await
+            .unwrap();
+        assert_eq!(text, "rows");
+
+        // Absent and null arguments omit their headers rather than sending blanks.
+        assert_eq!(
+            tools[0].call(json!({ "query": "SELECT 1" })).await.unwrap(),
+            "rows"
+        );
+        assert_eq!(
+            tools[0]
+                .call(json!({ "region": null, "query": "SELECT 1" }))
+                .await
+                .unwrap(),
+            "rows"
+        );
+        // Non-ASCII travels Base64-encoded and is decoded before comparison.
+        assert_eq!(
+            tools[0].call(json!({ "region": "上海" })).await.unwrap(),
+            "rows"
+        );
+
+        drop(tools);
+        drop(client);
+        handle.abort();
+    }
+
+    /// A hand-written peer recording the exact headers, so the assertions check
+    /// the wire bytes rather than inferring them from our own server accepting.
+    #[tokio::test]
+    async fn the_exact_param_headers_go_on_the_wire() {
+        use crate::protocol::types::{
+            CacheHint, CallToolResult, DiscoverResult, ServerCapabilities,
+        };
+
+        /// The mirrored headers of each request, in arrival order.
+        type Mirrored = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+
+        let seen: Mirrored = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                    let recorder = Arc::clone(&recorder);
+                    async move {
+                        let value: Value = serde_json::from_slice(&body).unwrap();
+                        let mut mirrored: Vec<_> = headers
+                            .iter()
+                            .filter(|(name, _)| name.as_str().starts_with(HEADER_PARAM_PREFIX))
+                            .map(|(name, value)| {
+                                (name.to_string(), value.to_str().unwrap().to_owned())
+                            })
+                            .collect();
+                        mirrored.sort();
+                        recorder.lock().unwrap().push(mirrored);
+                        let id = value["id"].clone();
+                        let result = match value["method"].as_str().unwrap_or("") {
+                            "server/discover" => serde_json::to_value(DiscoverResult::new(
+                                vec![PROTOCOL_VERSION.to_owned()],
+                                ServerCapabilities::default(),
+                                CacheHint::no_cache(),
+                            ))
+                            .unwrap(),
+                            "tools/list" => json!({
+                                "tools": [{
+                                    "name": "execute_sql",
+                                    "description": "Run a query.",
+                                    "inputSchema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "region": {
+                                                "type": "string", "x-mcp-header": "Region"
+                                            },
+                                            "limit": {
+                                                "type": "integer", "x-mcp-header": "Limit"
+                                            },
+                                            "dry": {
+                                                "type": "boolean", "x-mcp-header": "Dry"
+                                            }
+                                        }
+                                    }
+                                }]
+                            }),
+                            "tools/call" => {
+                                serde_json::to_value(CallToolResult::text("rows")).unwrap()
+                            }
+                            other => panic!("unexpected method: {other}"),
+                        };
+                        axum::Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = Arc::new(Client::http(format!("http://{address}/mcp")).unwrap());
+        let tools = client.tools().await.unwrap();
+        tools[0]
+            .call(json!({ "region": "us-west1", "limit": 42, "dry": false }))
+            .await
+            .unwrap();
+        // Absent arguments must produce no headers at all.
+        tools[0].call(json!({})).await.unwrap();
+
+        let recorded = seen.lock().unwrap().clone();
+        // discover, list, call, call — only the calls carry parameter headers.
+        assert_eq!(recorded.len(), 4);
+        assert!(recorded[0].is_empty());
+        assert!(recorded[1].is_empty());
+        assert_eq!(
+            recorded[2],
+            vec![
+                ("mcp-param-dry".to_owned(), "false".to_owned()),
+                ("mcp-param-limit".to_owned(), "42".to_owned()),
+                ("mcp-param-region".to_owned(), "us-west1".to_owned()),
+            ]
+        );
+        assert!(recorded[3].is_empty());
+
+        drop(tools);
+        drop(client);
+        handle.abort();
+    }
+
+    /// A peer that rejects the first call for a header mismatch, then accepts it
+    /// once the client has re-listed. The schema changes between listings, which
+    /// is exactly the situation the specification's re-list rule addresses.
+    #[tokio::test]
+    async fn a_header_mismatch_triggers_a_re_list_and_one_retry() {
+        use crate::protocol::jsonrpc::HEADER_MISMATCH;
+        use crate::protocol::types::{
+            CacheHint, CallToolResult, DiscoverResult, ServerCapabilities,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let lists = Arc::new(AtomicUsize::new(0));
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post({
+                let calls = Arc::clone(&calls);
+                let lists = Arc::clone(&lists);
+                move |body: axum::body::Bytes| {
+                    let calls = Arc::clone(&calls);
+                    let lists = Arc::clone(&lists);
+                    async move {
+                        let value: Value = serde_json::from_slice(&body).unwrap();
+                        let id = value["id"].clone();
+                        match value["method"].as_str().unwrap_or("") {
+                            "server/discover" => {
+                                let result = serde_json::to_value(DiscoverResult::new(
+                                    vec![PROTOCOL_VERSION.to_owned()],
+                                    ServerCapabilities::default(),
+                                    CacheHint::no_cache(),
+                                ))
+                                .unwrap();
+                                axum::Json(json!({
+                                    "jsonrpc": "2.0", "id": id, "result": result
+                                }))
+                            }
+                            "tools/list" => {
+                                // The second listing adds a designated parameter.
+                                let extra = if lists.fetch_add(1, Ordering::SeqCst) == 0 {
+                                    json!({})
+                                } else {
+                                    json!({ "region": {
+                                        "type": "string", "x-mcp-header": "Region"
+                                    } })
+                                };
+                                let mut properties = json!({ "query": { "type": "string" } });
+                                properties.as_object_mut().unwrap().extend(
+                                    extra.as_object().unwrap().clone(),
+                                );
+                                axum::Json(json!({
+                                    "jsonrpc": "2.0", "id": id,
+                                    "result": { "tools": [{
+                                        "name": "execute_sql",
+                                        "description": "Run a query.",
+                                        "inputSchema": {
+                                            "type": "object", "properties": properties
+                                        }
+                                    }] }
+                                }))
+                            }
+                            "tools/call" => {
+                                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                                    axum::Json(json!({
+                                        "jsonrpc": "2.0", "id": id,
+                                        "error": {
+                                            "code": HEADER_MISMATCH,
+                                            "message": "required header `mcp-param-region` is missing"
+                                        }
+                                    }))
+                                } else {
+                                    // The retry must now carry the header.
+                                    let result =
+                                        serde_json::to_value(CallToolResult::text("rows")).unwrap();
+                                    axum::Json(json!({
+                                        "jsonrpc": "2.0", "id": id, "result": result
+                                    }))
+                                }
+                            }
+                            other => panic!("unexpected method: {other}"),
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = Arc::new(Client::http(format!("http://{address}/mcp")).unwrap());
+        let tools = client.tools().await.unwrap();
+        let text = tools[0]
+            .call(json!({ "region": "us-west1", "query": "SELECT 1" }))
+            .await
+            .unwrap();
+        assert_eq!(text, "rows");
+        assert_eq!(lists.load(Ordering::SeqCst), 2, "the schema was re-read");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "the call was retried once");
+
+        drop(tools);
+        drop(client);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn an_invalid_annotation_excludes_only_that_tool() {
+        let server = Server::new(vec![
+            Arc::new(Echo) as Arc<dyn Tool>,
+            Arc::new(BadHeader),
+            Arc::new(Sql),
+        ])
+        .unwrap();
+        let (url, handle) = spawn_http(server, HttpConfig::new()).await;
+        let client = Arc::new(Client::http(url).unwrap());
+        let tools = client.tools().await.unwrap();
+        let names: Vec<_> = tools.iter().map(|t| t.spec().name.to_string()).collect();
+        assert_eq!(names, vec!["echo", "execute_sql"]);
+        drop(tools);
+        drop(client);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn stdio_ignores_an_invalid_annotation() {
+        // The exclusion rule is specific to Streamable HTTP; over stdio the same
+        // tool stays usable because no headers are involved.
+        use crate::server::serve;
+        use crate::transport::{Connection, Role};
+        use tokio::io::{duplex, split};
+
+        let server = Server::new(vec![Arc::new(BadHeader) as Arc<dyn Tool>]).unwrap();
+        let (a, b) = duplex(64 * 1024);
+        let (ar, aw) = split(a);
+        let (br, bw) = split(b);
+        let client = Arc::new(crate::client::Client::new(Connection::client(ar, aw)));
+        let peer = tokio::spawn(serve(
+            Connection::new(br, bw, Role::Server),
+            Arc::new(server),
+        ));
+        let tools = client.tools().await.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].spec().name, "bad_header");
+        assert_eq!(
+            tools[0].call(json!({ "ratio": 0.5 })).await.unwrap(),
+            "never listed"
+        );
+        drop(tools);
+        drop(client);
+        peer.await.unwrap().unwrap();
     }
 
     #[tokio::test]

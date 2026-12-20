@@ -31,6 +31,10 @@ use super::RemoteTool;
 use super::elicitation::ElicitationHandler;
 use super::exchange::{Exchange, StdioExchange};
 use crate::Error;
+#[cfg(feature = "http-client")]
+use crate::protocol::headers::header_params;
+#[cfg(feature = "http-client")]
+use crate::protocol::jsonrpc::HEADER_MISMATCH;
 use crate::protocol::jsonrpc::{INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND};
 use crate::protocol::legacy::{
     InitializeParams, InitializeResult, LEGACY_PROTOCOL_VERSION, METHOD_INITIALIZE,
@@ -176,6 +180,11 @@ impl Client {
     ///
     /// Each tool becomes a [`RemoteTool`] sharing this client handle, ready to
     /// add to an agent's tool set.
+    ///
+    /// Over Streamable HTTP a tool whose `x-mcp-header` annotations violate the
+    /// specification is excluded and reported on stderr, so one malformed
+    /// definition cannot take the usable tools down with it. Stdio ignores the
+    /// annotations entirely.
     pub async fn tools(self: &Arc<Self>) -> Result<Vec<RemoteTool>, Error> {
         let legacy = self.resolved().await?.legacy;
         let mut tools = Vec::new();
@@ -196,6 +205,9 @@ impl Client {
             let value = self.send_request(METHOD_LIST_TOOLS, params).await?;
             let result: ListToolsResult = serde_json::from_value(value)?;
             for wire in &result.fields.tools {
+                if !self.advertises(wire) {
+                    continue;
+                }
                 tools.push(RemoteTool::new(Arc::clone(self), wire));
             }
             match result.fields.next_cursor {
@@ -242,6 +254,8 @@ impl Client {
         // is what the specification requires of a retry. Only the answers and the
         // server's opaque state carry over, and only into the next attempt.
         let mut retry = InputResponseFields::default();
+        #[cfg(feature = "http-client")]
+        let mut refreshed = false;
         for _ in 0..MAX_INPUT_ROUNDS {
             let mut params = match &arguments {
                 Some(map) => CallToolParams::new(name, map.clone()),
@@ -249,7 +263,21 @@ impl Client {
             };
             params.meta = self.meta();
             params.retry = retry.clone();
-            let value = self.send_request(METHOD_CALL_TOOL, to_map(params)?).await?;
+            let value = match self.send_request(METHOD_CALL_TOOL, to_map(params)?).await {
+                Ok(value) => value,
+                // A header mismatch means the mirrored arguments disagreed with
+                // the body, usually because the schema changed since listing.
+                // Re-read it and retry once; a second mismatch is a real failure.
+                #[cfg(feature = "http-client")]
+                Err(Error::Protocol { code, .. })
+                    if code == HEADER_MISMATCH && !refreshed && self.exchange.mirrors_headers() =>
+                {
+                    self.refresh_schemas().await?;
+                    refreshed = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             match classify_result(&value)? {
                 ResultType::Complete(_) => return Ok(serde_json::from_value(value)?),
                 ResultType::Other(name) => return Err(unrecognized_result_type(name)),
@@ -277,6 +305,51 @@ impl Client {
         Err(Error::TooManyRoundTrips {
             limit: MAX_INPUT_ROUNDS,
         })
+    }
+
+    /// Re-reads the tool schemas after a header mismatch, so a retry can mirror
+    /// the current annotations.
+    ///
+    /// The specification asks a client to re-list when a server rejects mirrored
+    /// headers: the schema may have changed since the listing this client cached.
+    /// Only the schemas are refreshed here — the caller's tool handles stay valid.
+    #[cfg(feature = "http-client")]
+    async fn refresh_schemas(&self) -> Result<(), Error> {
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut params = PaginatedParams::new();
+            params.meta = self.meta();
+            params.cursor = cursor.clone();
+            let value = self
+                .send_request(METHOD_LIST_TOOLS, to_map(params)?)
+                .await?;
+            let result: ListToolsResult = serde_json::from_value(value)?;
+            for wire in &result.fields.tools {
+                self.advertises(wire);
+            }
+            match result.fields.next_cursor {
+                Some(next) => cursor = Some(next),
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// Whether an advertisement is usable on this transport, caching its schema.
+    ///
+    /// Streamable HTTP must exclude a tool whose `x-mcp-header` annotations are
+    /// invalid; every other transport accepts it and needs no schema.
+    fn advertises(&self, wire: &crate::protocol::types::Tool) -> bool {
+        if !self.exchange.mirrors_headers() {
+            return true;
+        }
+        #[cfg(feature = "http-client")]
+        if let Err(reason) = header_params(&wire.input_schema) {
+            eprintln!("[mcp client] rejecting tool `{}`: {reason}", wire.name);
+            return false;
+        }
+        self.exchange
+            .remember_schema(&wire.name, &wire.input_schema);
+        true
     }
 
     /// Resolves the dialect once, caching the outcome for later calls.

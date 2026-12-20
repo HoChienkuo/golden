@@ -211,9 +211,20 @@ is present; without it, real input requests are a protocol error, while load
 shedding (state but no requests) is still retried. Attempts are capped locally
 (`Error::TooManyRoundTrips`).
 
+Over Streamable HTTP the client honors `x-mcp-header`: arguments a tool's
+`inputSchema` designates are mirrored into `Mcp-Param-{Name}` headers (Base64
+sentinel-encoded when not plain ASCII), and omitted when absent or `null`. A tool
+whose annotations violate the specification — a non-token name, a case-insensitive
+duplicate, a `number` or composite type, or an annotation not reachable through
+`properties` alone — is excluded from `tools/list` and reported on stderr, so one
+malformed definition cannot take the usable tools down with it. The server
+validates every designated header against the body and answers `400` with
+`-32020 HeaderMismatch` on any disagreement; integers compare numerically. A
+client that receives a mismatch re-reads the schemas and retries once. Stdio
+ignores the annotations entirely.
+
 Not yet implemented:
 
-- [ ] `x-mcp-header` / `Mcp-Param-*` mirroring and invalid-tool rejection
 - [ ] Subscriptions (`subscriptions/listen`) and change notifications
 - [ ] Server-side production of `input_required`: the kernel tool contract is
       one-shot (`call(args) -> Result<String, ToolError>`), so a tool cannot pause

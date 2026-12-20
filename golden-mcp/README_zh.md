@@ -195,9 +195,16 @@ HTTP 上的方言支持是不对称的：本 crate 的 HTTP **服务端**只讲 
 时，真正的输入请求会作为协议错误上报，而负载卸减（只有 state、没有请求）仍会重试。
 重试次数有本地上限（`Error::TooManyRoundTrips`）。
 
+在 Streamable HTTP 上，客户端支持 `x-mcp-header`：工具 `inputSchema` 中标注的参数会被
+镜像到 `Mcp-Param-{Name}` 头（非纯 ASCII 时用 Base64 sentinel 编码），参数缺失或为 `null`
+时则省略该头。若注解违反规范——名称不是 HTTP token、大小写不敏感重复、类型为 `number`
+或复合类型、或者注解无法仅经 `properties` 链静态到达——该工具会从 `tools/list` 中剔除
+并在 stderr 上报，因此一个畸形定义不会连带干掉其他可用工具。服务端会把每个被标注的头
+与 body 比对，不一致时回 `400` 与 `-32020 HeaderMismatch`；整数按数值比较。客户端收到
+mismatch 后会重读 schema 并重试一次。stdio 完全忽略这些注解。
+
 尚未实现：
 
-- [ ] `x-mcp-header` / `Mcp-Param-*` 镜像与非法工具剔除
 - [ ] 订阅（`subscriptions/listen`）与变更通知
 - [ ] 服务端产出 `input_required`：内核工具契约是一次性的
       （`call(args) -> Result<String, ToolError>`），工具无法在执行中途暂停去索取输入。
