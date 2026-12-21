@@ -116,7 +116,7 @@ macro_rules! insert_message {
             .bind(&$message.reasoning)
             .bind(&$message.reasoning_signature)
             .bind($message.created_at)
-            .bind(flag($message.is_context))
+            .bind($message.is_context)
             .execute(&mut **$tx)
             .await
             .map(|_| ())
@@ -147,7 +147,7 @@ pub(crate) async fn insert_message(
             tx,
             "INSERT INTO messages (id, thread_id, run_id, seq, role, content, tool_calls, \
              tool_call_id, reasoning, reasoning_signature, created_at, is_context) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+             VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8, $9, $10, $11, $12)",
             message,
             content,
             tool_calls
@@ -176,11 +176,6 @@ pub(crate) fn persistence(err: impl std::fmt::Display) -> Error {
 }
 
 /// A message row as stored in the `messages` table.
-///
-/// Field order matches every backend's `SELECT` list, so `FromRow` derives and
-/// `try_get` by index both line up with the schema. `is_context`
-/// are integers because SQLite has no boolean type; the other backends read
-/// their `BOOLEAN` columns into the same fields.
 #[derive(sqlx::FromRow)]
 pub(crate) struct MessageRow {
     pub id: String,
@@ -194,7 +189,7 @@ pub(crate) struct MessageRow {
     pub reasoning: Option<String>,
     pub reasoning_signature: Option<String>,
     pub created_at: i64,
-    pub is_context: i64,
+    pub is_context: bool,
 }
 
 /// Reconstructs a [`CheckpointMessage`] from its stored row.
@@ -228,7 +223,7 @@ pub(crate) fn row_to_message(row: MessageRow) -> Result<CheckpointMessage, Error
         reasoning,
         reasoning_signature,
         created_at,
-        is_context: is_context != 0,
+        is_context,
     })
 }
 
@@ -261,9 +256,4 @@ pub(crate) fn content_json(message: &CheckpointMessage) -> Result<String, Error>
 /// The `tool_calls` column value of a message.
 pub(crate) fn tool_calls_json(message: &CheckpointMessage) -> Result<String, Error> {
     serde_json::to_string(&message.tool_calls).map_err(persistence)
-}
-
-/// The wire type of the two boolean-ish columns.
-pub(crate) fn flag(value: bool) -> i64 {
-    i64::from(value)
 }

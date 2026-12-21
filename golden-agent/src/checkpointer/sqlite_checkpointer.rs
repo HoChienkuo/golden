@@ -4,8 +4,8 @@ use sqlx::sqlite::SqlitePool;
 
 use crate::Error;
 use crate::checkpointer::sql_common::{
-    DatabasePool, DatabaseTransaction, MessageRow, flag, insert_message, migrate, next_seq,
-    persistence, row_to_message,
+    DatabasePool, DatabaseTransaction, MessageRow, insert_message, migrate, next_seq, persistence,
+    row_to_message,
 };
 use crate::checkpointer::{CheckpointMessage, Checkpointer};
 
@@ -89,7 +89,7 @@ impl Checkpointer for SqliteCheckpointer {
             return Ok(());
         }
         let mut qb = QueryBuilder::new("UPDATE messages SET is_context = ");
-        qb.push_bind(flag(is_context));
+        qb.push_bind(is_context);
         qb.push(" WHERE thread_id = ");
         qb.push_bind(thread_id);
         qb.push(" AND id IN (");

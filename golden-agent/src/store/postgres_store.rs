@@ -72,7 +72,7 @@ impl Store for PostgresStore {
             sqlx::query(
                 r#"
                 INSERT INTO store_items (namespace, key, value, created_at, updated_at)
-                VALUES ($1, $2, $3::jsonb, $4, $5)
+                VALUES ($1, $2, $3::text::jsonb, $4, $5)
                 ON CONFLICT (namespace, key) DO UPDATE SET
                     value      = EXCLUDED.value,
                     updated_at = EXCLUDED.updated_at
@@ -95,7 +95,7 @@ impl Store for PostgresStore {
     async fn get(&self, namespace: &Namespace, key: &str) -> Result<Option<StoreItem>, Error> {
         let row = sqlx::query_as::<_, ItemRow>(
             r#"
-            SELECT namespace, key, value, created_at, updated_at
+            SELECT namespace, key, value::text AS value, created_at, updated_at
             FROM store_items
             WHERE namespace = $1 AND key = $2
             "#,
@@ -117,7 +117,7 @@ impl Store for PostgresStore {
     ) -> Result<Vec<StoreItem>, Error> {
         let rows = sqlx::query_as::<_, ItemRow>(
             r#"
-            SELECT namespace, key, value, created_at, updated_at
+            SELECT namespace, key, value::text AS value, created_at, updated_at
             FROM store_items
             WHERE namespace LIKE $1 ESCAPE '\'
             ORDER BY updated_at DESC, key ASC

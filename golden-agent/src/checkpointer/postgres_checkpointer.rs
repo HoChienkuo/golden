@@ -4,8 +4,8 @@ use sqlx::postgres::PgPool;
 
 use crate::Error;
 use crate::checkpointer::sql_common::{
-    DatabasePool, DatabaseTransaction, MessageRow, flag, insert_message, migrate, next_seq,
-    persistence, row_to_message,
+    DatabasePool, DatabaseTransaction, MessageRow, insert_message, migrate, next_seq, persistence,
+    row_to_message,
 };
 use crate::checkpointer::{CheckpointMessage, Checkpointer};
 
@@ -43,8 +43,8 @@ impl Checkpointer for PostgresCheckpointer {
     async fn load(&self, thread_id: &str) -> Result<Vec<CheckpointMessage>, Error> {
         let rows = sqlx::query_as::<_, MessageRow>(
             r#"
-            SELECT id, thread_id, run_id, seq, role, content,
-                   tool_calls, tool_call_id, reasoning, reasoning_signature, created_at,
+            SELECT id, thread_id, run_id, seq, role, content::text AS content,
+                   tool_calls::text AS tool_calls, tool_call_id, reasoning, reasoning_signature, created_at,
                    is_context
             FROM messages
             WHERE thread_id = $1 AND is_context = TRUE
@@ -90,7 +90,7 @@ impl Checkpointer for PostgresCheckpointer {
             return Ok(());
         }
         let mut qb = QueryBuilder::new("UPDATE messages SET is_context = ");
-        qb.push_bind(flag(is_context));
+        qb.push_bind(is_context);
         qb.push(" WHERE thread_id = ");
         qb.push_bind(thread_id);
         qb.push(" AND id IN (");

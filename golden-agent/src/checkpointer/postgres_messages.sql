@@ -14,9 +14,9 @@ CREATE TABLE IF NOT EXISTS messages (
     UNIQUE (thread_id, seq)
 );
 
-ALTER TABLE messages ADD COLUMN reasoning TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS reasoning TEXT;
 
-ALTER TABLE messages ADD COLUMN reasoning_signature TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS reasoning_signature TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_messages_thread_ctx
     ON messages (thread_id, is_context, created_at, seq);
