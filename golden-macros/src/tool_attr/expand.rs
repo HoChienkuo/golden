@@ -47,8 +47,10 @@ pub(super) fn tool(
         };
         quote!(#description #field)
     });
-    let param_names: Vec<&syn::Ident> = params.iter().map(|p| &p.name).collect();
-    let bindings = params.iter().map(|param| {
+    let param_names: Vec<_> = (0..params.len())
+        .map(|i| format_ident!("__golden_param_{i}", span = proc_macro2::Span::mixed_site()))
+        .collect();
+    let bindings = params.iter().zip(&param_names).map(|(param, local)| {
         let name = &param.name;
         let ty = &param.ty;
         let key = name.unraw().to_string();
@@ -64,7 +66,7 @@ pub(super) fn tool(
             quote!(#tool_root::__private::serde_json::from_value(value))
         };
         quote! {
-            let #name: #ty = {
+            let #local: #ty = {
                 let value = __golden_args_obj.remove(#key);
                 if #required && value.is_none() {
                     return Err(#tool_root::ToolError::invalid_arguments(

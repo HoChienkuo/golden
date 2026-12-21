@@ -19,6 +19,7 @@ pub fn golden_boot() -> syn::Result<TokenStream> {
     }
 }
 
+#[cfg(feature = "agent")]
 pub fn tool_root() -> syn::Result<TokenStream> {
     for package in [
         "golden-tools",

@@ -155,3 +155,18 @@ async fn raw_identifiers_and_optional_scalars_match_the_schema() {
     assert!(tool.call(json!({"type":"book","limit":"7"})).await.is_err());
     assert!(tool.call(json!({"r#type":"book"})).await.is_err());
 }
+
+#[tool]
+async fn echo(echo: String) -> String {
+    echo
+}
+
+#[tokio::test]
+async fn argument_can_share_the_function_name() {
+    let tool = registered_tools()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == "echo")
+        .unwrap();
+    assert_eq!(tool.call(json!({"echo":"ok"})).await.unwrap(), "ok");
+}
