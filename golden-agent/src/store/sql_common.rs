@@ -40,4 +40,6 @@ pub(crate) fn value_json(value: &Value) -> Result<String, Error> {
 
 /// Re-exports the namespace codec so store backends can reach it through one
 /// place.
-pub(crate) use crate::store::ns::{encode_namespace as encode, prefix_like};
+pub(crate) use crate::store::ns::encode_namespace as encode;
+#[cfg(any(feature = "persistence-mysql", feature = "persistence-postgres"))]
+pub(crate) use crate::store::ns::prefix_like;

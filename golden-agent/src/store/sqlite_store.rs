@@ -4,9 +4,7 @@ use sqlx::sqlite::SqlitePool;
 
 use crate::Error;
 use crate::store::ns::decode_namespace;
-use crate::store::sql_common::{
-    ItemRow, encode, persistence, prefix_like, row_to_item, value_json,
-};
+use crate::store::sql_common::{ItemRow, encode, persistence, row_to_item, value_json};
 use crate::store::{Namespace, Store, StoreItem};
 
 const DDL: &str = include_str!("sqlite_store.sql");
@@ -118,12 +116,12 @@ impl Store for SqliteStore {
             r#"
             SELECT namespace, key, value, created_at, updated_at
             FROM store_items
-            WHERE namespace LIKE ? ESCAPE '\'
+            WHERE instr(namespace, ?) = 1
             ORDER BY updated_at DESC, key ASC
             LIMIT ? OFFSET ?
             "#,
         )
-        .bind(prefix_like(prefix))
+        .bind(encode(prefix))
         .bind(limit as i64)
         .bind(offset as i64)
         .fetch_all(&self.pool)
@@ -153,18 +151,20 @@ impl Store for SqliteStore {
             r#"
             SELECT DISTINCT namespace
             FROM store_items
-            WHERE namespace LIKE ? ESCAPE '\'
-            ORDER BY namespace ASC
-            LIMIT ? OFFSET ?
+            WHERE instr(namespace, ?) = 1
             "#,
         )
-        .bind(prefix_like(prefix))
-        .bind(limit as i64)
-        .bind(offset as i64)
+        .bind(encode(prefix))
         .fetch_all(&self.pool)
         .await
         .map_err(persistence)?;
 
-        rows.iter().map(|ns| decode_namespace(ns)).collect()
+        // Length prefixes change lexical order. Sort decoded segments before paging.
+        let mut namespaces = rows
+            .iter()
+            .map(|ns| decode_namespace(ns))
+            .collect::<Result<Vec<_>, _>>()?;
+        namespaces.sort_unstable();
+        Ok(namespaces.into_iter().skip(offset).take(limit).collect())
     }
 }

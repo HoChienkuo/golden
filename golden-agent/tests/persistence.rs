@@ -140,3 +140,22 @@ async fn sqlite_reopens_tool_history_and_store_after_pool_shutdown() {
     check_items(&SqliteStore::new(reopened.clone())).await;
     reopened.close().await;
 }
+
+#[cfg(feature = "persistence-sqlite")]
+#[tokio::test]
+async fn sqlite_matches_literal_segments_and_pages_in_segment_order() {
+    let store = golden_agent::SqliteStore::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let prefix = vec!["A/中_%".to_owned()];
+    let a = vec![prefix[0].clone(), "aa".into(), "".into()];
+    let b = vec![prefix[0].clone(), "z".into()];
+    for ns in [&a, &b, &vec!["a/中_%".into()]] {
+        store.put(ns, "key", json!(true)).await.unwrap();
+    }
+    assert_eq!(store.get(&a, "key").await.unwrap().unwrap().namespace, a);
+    assert_eq!(store.search(&prefix, 0, 10).await.unwrap().len(), 2);
+    assert_eq!(store.list_namespaces(&prefix, 0, 1).await.unwrap(), [a]);
+    assert_eq!(store.list_namespaces(&prefix, 1, 10).await.unwrap(), [b]);
+}

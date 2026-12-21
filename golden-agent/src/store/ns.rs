@@ -18,28 +18,31 @@ pub(crate) fn encode_namespace(namespace: &[String]) -> String {
 
 /// Reverses [`encode_namespace`].
 pub(crate) fn decode_namespace(encoded: &str) -> Result<Namespace, Error> {
-    if encoded.is_empty() {
-        return Ok(Vec::new());
+    let mut remaining = encoded;
+    let mut namespace = Vec::new();
+    while !remaining.is_empty() {
+        let (len, rest) = remaining
+            .split_once(':')
+            .ok_or_else(|| malformed("missing namespace length".into()))?;
+        let len = len
+            .parse::<usize>()
+            .map_err(|_| malformed(format!("invalid namespace length: {len}")))?;
+        let (segment, tail) = rest
+            .split_at_checked(len)
+            .ok_or_else(|| malformed("invalid namespace segment length".into()))?;
+        namespace.push(segment.to_owned());
+        if tail.is_empty() {
+            break;
+        }
+        remaining = tail
+            .strip_prefix(SEP)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| malformed("invalid namespace separator".into()))?;
     }
-    encoded
-        .split(SEP)
-        .map(|part| {
-            let (len, rest) = part
-                .split_once(':')
-                .ok_or_else(|| malformed(format!("malformed namespace segment: {part}")))?;
-            let len: usize = len
-                .parse()
-                .map_err(|_| malformed(format!("malformed namespace length: {len}")))?;
-            if rest.len() != len {
-                return Err(malformed(format!(
-                    "namespace segment length mismatch: {part}"
-                )));
-            }
-            Ok(rest.to_string())
-        })
-        .collect()
+    Ok(namespace)
 }
 
+#[cfg(any(feature = "persistence-mysql", feature = "persistence-postgres"))]
 /// Returns the LIKE pattern matching `prefix` and any deeper namespace.
 ///
 /// `\_`, `\%`, and `\\` are escape sequences under both
