@@ -1134,3 +1134,47 @@ async fn return_direct_persists_the_entire_step_in_one_append() {
         assert_eq!(messages[3].text(), messages[2].text());
     }
 }
+
+#[tokio::test]
+async fn direct_answer_preserves_quoted_text_and_escapes() {
+    const TEXT: &str = r#""hello\nworld""#;
+    struct Quoted;
+    #[async_trait]
+    impl crate::Tool for Quoted {
+        fn spec(&self) -> crate::ToolSpec {
+            CalculateTool.spec()
+        }
+        async fn call(&self, _: serde_json::Value) -> Result<String, ToolError> {
+            Ok(TEXT.into())
+        }
+    }
+
+    for streaming in [false, true] {
+        let batches = Batches::default();
+        let agent = Agent::builder()
+            .model(ToolRound::new(vec![FinishedModel::call()]))
+            .request(ChatRequest::new("mock"))
+            .tools(ToolSet::new().with_tool(Quoted))
+            .checkpointer(batches.clone())
+            .build()
+            .unwrap();
+        let mut context = Context::new();
+        context.insert(ThreadId("quoted".into()));
+        if streaming {
+            let mut stream = agent.stream_with_context(Message::user("go"), context);
+            while let Some(event) = stream.next().await {
+                if let AgentEvent::ToolResult { content, .. } = event.unwrap() {
+                    assert_eq!(content, TEXT);
+                }
+            }
+        } else {
+            let result = agent
+                .invoke_with_context(Message::user("go"), context)
+                .await
+                .unwrap();
+            assert_eq!(result.text(), TEXT);
+        }
+        let stored = batches.0.lock().unwrap();
+        assert_eq!(stored[0].last().unwrap().text(), TEXT);
+    }
+}

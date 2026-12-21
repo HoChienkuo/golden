@@ -109,7 +109,7 @@ impl BatchResults {
                 messages.push(Message::tool_error(call.id, content));
             } else {
                 if direct.is_none() && returns_direct(tools, &call.name) {
-                    direct = Some(direct_answer(&content));
+                    direct = Some(content.clone());
                 }
                 messages.push(Message::tool(call.id, content));
             }
@@ -123,12 +123,4 @@ fn returns_direct(tools: &ToolSet, name: &str) -> bool {
     tools
         .get(name)
         .is_some_and(|tool| tool.spec().return_direct)
-}
-
-/// The user-facing final answer built from a `return_direct` tool result.
-///
-/// Tool results are JSON-encoded for the model, so a plain string answer is
-/// unwrapped here; anything else (numbers, objects) stays as it is.
-fn direct_answer(content: &str) -> String {
-    serde_json::from_str::<String>(content).unwrap_or_else(|_| content.to_string())
 }
