@@ -55,13 +55,14 @@ fn registered_routes() -> Vec<&'static RouteDefinition> {
 }
 
 fn validate_routes(routes: &[&RouteDefinition]) -> Result<(), ApplicationError> {
-    let mut registered = HashMap::<(String, String), &RouteDefinition>::new();
+    let mut paths = HashMap::new();
+    let mut registered = HashMap::new();
 
-    for route in routes {
+    for &route in routes {
         let normalized_path = normalize_path(route.path);
 
         for effective_method in effective_methods(route.method) {
-            let key = (effective_method.to_owned(), normalized_path.clone());
+            let key = (effective_method, normalized_path.clone());
 
             if let Some(first) = registered.insert(key, route) {
                 return Err(ApplicationError::DuplicateRoute {
@@ -71,6 +72,17 @@ fn validate_routes(routes: &[&RouteDefinition]) -> Result<(), ApplicationError> 
                     second_handler: route.handler_name,
                 });
             }
+        }
+
+        // Axum shares a path matcher across methods and only merges identical paths.
+        let first = paths.entry(normalized_path).or_insert(route);
+        if first.path != route.path {
+            return Err(ApplicationError::ConflictingPathParameters {
+                first_path: first.path,
+                second_path: route.path,
+                first_handler: first.handler_name,
+                second_handler: route.handler_name,
+            });
         }
     }
 

@@ -38,6 +38,21 @@ pub enum ApplicationError {
         second_handler: &'static str,
     },
 
+    /// Different methods on the same route must use identical capture names.
+    #[error(
+        "conflicting path parameters: `{first_path}` ({first_handler}) and `{second_path}` ({second_handler})"
+    )]
+    ConflictingPathParameters {
+        /// Previously registered path.
+        first_path: &'static str,
+        /// Path with different parameter names.
+        second_path: &'static str,
+        /// Handler registered for the first path.
+        first_handler: &'static str,
+        /// Handler registered for the second path.
+        second_handler: &'static str,
+    },
+
     /// A handler expects a different application state type.
     #[error(
         "handler `{handler}` expects application state `{expected}`, \
