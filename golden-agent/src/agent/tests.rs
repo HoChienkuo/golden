@@ -697,10 +697,21 @@ async fn tool_failures_are_reported_to_the_model_or_abort_both_paths() {
     use futures_util::TryStreamExt;
     for abort in [false, true] {
         for streaming in [false, true] {
-            let model = ToolRound::new(vec![FinishedModel::call()]);
+            let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let model = ToolRound::new(vec![
+                ToolCall {
+                    name: "missing".into(),
+                    ..FinishedModel::call()
+                },
+                ToolCall {
+                    id: "second".into(),
+                    ..FinishedModel::call()
+                },
+            ]);
             let agent = Agent::builder()
                 .model(model.clone())
                 .request(ChatRequest::new("mock"))
+                .tools(ToolSet::new().with_tool(CountingTool(count.clone())))
                 .abort_on_tool_error(abort)
                 .build()
                 .unwrap();
@@ -718,7 +729,11 @@ async fn tool_failures_are_reported_to_the_model_or_abort_both_paths() {
                                 _ => None,
                             })
                             .collect();
-                        assert_eq!(failures, vec![true], "the stream flags the failed call");
+                        assert_eq!(
+                            failures,
+                            vec![true, false],
+                            "the stream flags the failed call"
+                        );
                     })
             } else {
                 agent
@@ -726,18 +741,25 @@ async fn tool_failures_are_reported_to_the_model_or_abort_both_paths() {
                     .await
                     .map(|result| assert_eq!(result.text(), "done"))
             };
+            assert_eq!(
+                count.load(std::sync::atomic::Ordering::Relaxed),
+                usize::from(!abort)
+            );
             let history = model.follow_up.lock().unwrap();
             if abort {
                 assert!(
-                    matches!(outcome,Err(Error::Tool(ToolError::Unknown{name})) if name=="calculate")
+                    matches!(outcome,Err(Error::Tool(ToolError::Unknown{name})) if name=="missing")
                 );
                 assert!(history.is_empty());
             } else {
                 outcome.unwrap();
-                let error = Error::from(ToolError::unknown("calculate"));
-                let last = history.last().expect("the failure was fed back");
-                assert_eq!(*last, Message::tool_error("id", format!("Error: {error}")));
-                assert!(last.is_tool_error());
+                let error = Error::from(ToolError::unknown("missing"));
+                let failure = &history[history.len() - 2];
+                assert_eq!(
+                    *failure,
+                    Message::tool_error("id", format!("Error: {error}"))
+                );
+                assert!(failure.is_tool_error());
             }
         }
     }

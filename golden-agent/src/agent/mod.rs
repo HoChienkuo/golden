@@ -70,6 +70,8 @@ pub struct AgentConfig {
     pub max_steps: usize,
     /// Whether a failing tool aborts the run instead of being fed back.
     ///
+    /// When `true`, the first observed error stops scheduling queued calls.
+    /// Side effects of calls already in flight cannot be rolled back.
     /// When `false` (the default), a tool error becomes a tool message so the
     /// model can react to it.
     pub abort_on_tool_error: bool,
@@ -564,29 +566,36 @@ impl Agent {
                 break response.usage;
             }
 
-            let calls = response.message.tool_calls.clone();
-            let mut outcomes: Vec<ToolOutcome> = execute_tool_batch(
+            let calls = response.message.tool_calls;
+            let mut outcomes = Vec::with_capacity(calls.len());
+            let mut batch = Box::pin(execute_tool_batch(
                 middleware::tool_chain(tools.clone(), &self.middlewares),
-                calls.clone(),
+                calls,
                 self.config.max_concurrent_tool_calls,
-            )
-            .collect()
-            .await;
+            ));
+            while let Some(outcome) = batch.next().await {
+                // Polling again can start a queued call, so check before advancing.
+                if self.config.abort_on_tool_error
+                    && let Err(error) = outcome.result
+                {
+                    return Err(error);
+                }
+                outcomes.push(outcome);
+            }
             outcomes.sort_by_key(|outcome| outcome.index);
 
             let mut direct: Option<String> = None;
-            for (call, outcome) in calls.iter().zip(outcomes) {
+            for outcome in outcomes {
+                let call = outcome.call;
                 match outcome.result {
                     Ok(content) => {
                         if direct.is_none() && returns_direct(&tools, &call.name) {
                             direct = Some(content.clone());
                         }
-                        record_message(state, pending, Message::tool(call.id.clone(), content));
+                        record_message(state, pending, Message::tool(call.id, content));
                     }
-                    Err(error) if self.config.abort_on_tool_error => return Err(error),
                     Err(error) => {
-                        let message =
-                            Message::tool_error(call.id.clone(), format!("Error: {error}"));
+                        let message = Message::tool_error(call.id, format!("Error: {error}"));
                         record_message(state, pending, message);
                     }
                 }
