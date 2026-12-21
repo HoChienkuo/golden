@@ -4,7 +4,7 @@ use super::{
 };
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{ItemFn, ReturnType, Type};
+use syn::{ItemFn, ReturnType, Type, ext::IdentExt};
 
 /// Emit the function, schema, argument decoder and inventory registration.
 pub(super) fn tool(
@@ -48,12 +48,35 @@ pub(super) fn tool(
         quote!(#description #field)
     });
     let param_names: Vec<&syn::Ident> = params.iter().map(|p| &p.name).collect();
-    let param_types: Vec<&Type> = params.iter().map(|p| &p.ty).collect();
-
-    let required = params.iter().map(|param| {
-        param
-            .required
-            .unwrap_or_else(|| !type_named(&param.ty, "Option"))
+    let bindings = params.iter().map(|param| {
+        let name = &param.name;
+        let ty = &param.ty;
+        let key = name.unraw().to_string();
+        let required = param.required.unwrap_or_else(|| !type_named(ty, "Option"));
+        // Match the nullable Option<T> in the generated schema. Only explicit
+        // opt-outs require Default on T, never ordinary required arguments.
+        let decode = if param.required == Some(false) {
+            quote! {
+                #tool_root::__private::serde_json::from_value::<::std::option::Option<#ty>>(value)
+                    .map(::std::option::Option::unwrap_or_default)
+            }
+        } else {
+            quote!(#tool_root::__private::serde_json::from_value(value))
+        };
+        quote! {
+            let #name: #ty = {
+                let value = __golden_args_obj.remove(#key);
+                if #required && value.is_none() {
+                    return Err(#tool_root::ToolError::invalid_arguments(
+                        #tool_name, format!("missing argument: {}", #key)
+                    ));
+                }
+                let value = value.unwrap_or_default();
+                #decode.map_err(|err| #tool_root::ToolError::invalid_arguments(
+                    #tool_name, format!("{}: {}", #key, err)
+                ))?
+            };
+        }
     });
     let unwrap_result = match &function.sig.output {
         ReturnType::Type(_, ty) if type_named(ty, "Result") => Some(quote! {
@@ -102,17 +125,7 @@ pub(super) fn tool(
             ::std::boxed::Box::pin(async move {
                 let mut __golden_args_obj: #tool_root::__private::serde_json::Map<::std::string::String,#tool_root::__private::serde_json::Value> =
                     #tool_root::parse_arguments(#tool_name,__golden_args)?;
-                #(
-                    let #param_names: #param_types = {
-                        let key = stringify!(#param_names);
-                        let value = __golden_args_obj.remove(key);
-                        if #required && value.is_none() {
-                            return Err(#tool_root::ToolError::invalid_arguments(#tool_name,format!("missing argument: {}",key)));
-                        }
-                        #tool_root::__private::serde_json::from_value(value.unwrap_or_default())
-                            .map_err(|err| #tool_root::ToolError::invalid_arguments(#tool_name,format!("{}: {}",key,err)))?
-                    };
-                )*
+                #(#bindings)*
                 if let Some(key) = __golden_args_obj.keys().next() {
                     return Err(#tool_root::ToolError::invalid_arguments(#tool_name,format!("unknown argument: {}",key)));
                 }

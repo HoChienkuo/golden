@@ -159,6 +159,8 @@ fn expand_mapping(arguments: TokenStream, item: TokenStream, method: HttpMethod)
 /// for the model with `#[param(description = "...")]`, and override whether it
 /// is listed as required with `#[param(required = false)]` (by default
 /// `Option<T>` parameters are optional and all others are required).
+/// Explicitly setting `required = false` requires `Default` on the parameter
+/// type. Omitted and JSON `null` values both use `Default::default()`.
 ///
 /// Custom parameters must implement both `serde::Deserialize` and
 /// `schemars::JsonSchema`. Use field doc comments to describe their properties.

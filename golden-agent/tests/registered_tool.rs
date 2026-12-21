@@ -130,3 +130,28 @@ async fn selection_rejects_unknown_names_and_runtime_additions_restore_tools() {
         "2"
     );
 }
+
+#[tool]
+async fn search(r#type: String, #[param(required = false)] limit: u32) -> String {
+    format!("{type}:{limit}")
+}
+
+#[tokio::test]
+async fn raw_identifiers_and_optional_scalars_match_the_schema() {
+    let tool = golden_agent::ToolSet::registered()
+        .unwrap()
+        .get("search")
+        .unwrap();
+    let schema = tool.spec().input_schema;
+    assert_eq!(schema["required"], json!(["type"]));
+    assert!(schema["properties"].get("limit").is_some());
+    for args in [json!({"type":"book"}), json!({"type":"book","limit":null})] {
+        assert_eq!(tool.call(args).await.unwrap(), "book:0");
+    }
+    assert_eq!(
+        tool.call(json!({"type":"book","limit":7})).await.unwrap(),
+        "book:7"
+    );
+    assert!(tool.call(json!({"type":"book","limit":"7"})).await.is_err());
+    assert!(tool.call(json!({"r#type":"book"})).await.is_err());
+}
