@@ -31,49 +31,21 @@ golden-mcp = { version = "0.2.0", path = "golden-mcp" }
 agent-host = { package = "golden-agent", version = "0.2.0", path = "golden-agent" }
 mcp-host = { package = "golden-mcp", version = "0.2.0", path = "golden-mcp" }
 
-axum = {
-    version = "0.8",
-    features = ["multipart"]
-}
+axum = { version = "0.8", features = ["multipart"] }
 inventory = "0.3"
 thiserror = "2"
-tokio = {
-    version = "1",
-    features = [
-        "rt-multi-thread",
-        "macros",
-        "net",
-        "process",
-        "signal",
-        "time",
-    ]
-}
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "time"] }
 proc-macro2 = "1"
 quote = "1"
-syn = {
-    version = "2",
-    features = ["full"]
-}
+syn = { version = "2", features = ["full"] }
 proc-macro-crate = "3"
 trybuild = "1"
 tower = { version = "0.5", features = ["util"] }
-serde = {
-    version = "1",
-    features = ["derive"],
-}
-serde_json = {
-    version = "1",
-    features = ["raw_value"]
-}
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
 schemars = "1"
-validator = {
-    version = "0.20",
-    features = ["derive"],
-}
-reqwest = {
-    version = "0.12",
-    default-features = false,
-    features = ["rustls-tls", "stream", "json"] }
+validator = { version = "0.20", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
 futures-core = "0.3"
 futures-util = "0.3"
 bytes = "1"
@@ -86,12 +58,5 @@ regex = "1"
 tempfile = "3"
 async-trait = "0.1"
 async-stream = "0.3"
-sqlx = {
-    version = "0.9",
-    default-features = false,
-    features = ["runtime-tokio", "macros"]
-}
-uuid = {
-    version = "1",
-    features = ["v7"]
-}
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "macros"] }
+uuid = { version = "1", features = ["v7"] }

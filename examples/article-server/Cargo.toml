@@ -6,37 +6,9 @@ publish = false
 
 [dependencies]
 golden-boot.workspace = true
-
-serde = {
-    version = "1",
-    features = ["derive"]
-}
-
+serde = { version = "1", features = ["derive"] }
 thiserror = "2"
-
-sqlx = {
-    version = "0.9",
-    default-features = false,
-    features = [
-        "runtime-tokio",
-        "sqlite",
-        "derive",
-        "macros",
-        "migrate"
-    ]
-}
-
-validator = {
-    version = "0.20",
-    features = ["derive"]
-}
-
-tokio = {
-    version = "1",
-    features = ["time"]
-}
-
-tokio-stream = {
-    version = "0.1",
-    features = ["time"]
-}
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "derive", "macros", "migrate"] }
+validator = { version = "0.20", features = ["derive"] }
+tokio = { version = "1", features = ["time"] }
+tokio-stream = { version = "0.1", features = ["time"] }
