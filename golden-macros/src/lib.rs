@@ -3,8 +3,6 @@ mod crate_path;
 mod mappings;
 #[cfg(feature = "agent")]
 mod tool_attr;
-#[cfg(feature = "agent")]
-mod tool_params;
 
 use crate::mappings::HttpMethod;
 use proc_macro::TokenStream;
