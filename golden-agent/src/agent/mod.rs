@@ -446,27 +446,21 @@ impl Agent {
                     record_message(&mut state, &mut pending, message);
                 }
 
+                // Persist the direct answer and its tool results in one atomic append.
+                if let Some(content) = &direct {
+                    record_message(
+                        &mut state,
+                        &mut pending,
+                        Message::assistant(direct_answer(content)),
+                    );
+                }
                 if let Err(error) = self.persist_step(&state, &mut pending).await {
                     yield Err(error);
                     return;
                 }
 
-
                 steps += 1;
-
-                // A `return_direct` tool's result is the final answer: echo it
-                // as the last assistant message and end the run without
-                // another model call.
-                if let Some(content) = direct {
-                    record_message(
-                        &mut state,
-                        &mut pending,
-                        Message::assistant(direct_answer(&content)),
-                    );
-                    if let Err(error) = self.persist_step(&state, &mut pending).await {
-                        yield Err(error);
-                        return;
-                    }
+                if direct.is_some() {
                     for middleware in middlewares.iter().rev() {
                         if let Err(error) = middleware.after_agent(&mut state).await {
                             yield Err(error);

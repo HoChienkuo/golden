@@ -1031,3 +1031,66 @@ async fn queued_calls_use_the_same_snapshot_after_registry_clear() {
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 2);
     assert!(agent.tools_snapshot().is_empty());
 }
+
+#[tokio::test]
+async fn return_direct_persists_the_entire_step_in_one_append() {
+    #[derive(Clone, Default)]
+    struct Batches(Arc<Mutex<Vec<Vec<Message>>>>);
+
+    #[async_trait]
+    impl Checkpointer for Batches {
+        async fn load(&self, _: &str) -> Result<Vec<CheckpointMessage>, Error> {
+            Ok(Vec::new())
+        }
+
+        async fn append(&self, _: &str, messages: Vec<CheckpointMessage>) -> Result<(), Error> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(messages.into_iter().map(Message::from).collect());
+            Ok(())
+        }
+
+        async fn set_context(&self, _: &str, _: &[String], _: bool) -> Result<(), Error> {
+            unreachable!()
+        }
+    }
+
+    for streaming in [false, true] {
+        let batches = Batches::default();
+        let call = FinishedModel::call();
+        let agent = Agent::builder()
+            .model(ToolRound::new(vec![call.clone()]))
+            .request(ChatRequest::new("mock"))
+            .tools(ToolSet::new().with_tool(CalculateTool))
+            .checkpointer(batches.clone())
+            .build()
+            .unwrap();
+        let mut context = Context::new();
+        context.insert(ThreadId("thread".into()));
+        let input = Message::user("go");
+        if streaming {
+            let mut stream = agent.stream_with_context(input.clone(), context);
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+        } else {
+            agent
+                .invoke_with_context(input.clone(), context)
+                .await
+                .unwrap();
+        }
+        let batches = batches.0.lock().unwrap();
+        assert_eq!(batches.len(), 1);
+        let messages = &batches[0];
+        assert_eq!(
+            messages.iter().map(|m| m.role).collect::<Vec<_>>(),
+            [Role::User, Role::Assistant, Role::Tool, Role::Assistant]
+        );
+        assert_eq!(messages[0].text(), "go");
+        assert_eq!(messages[1].tool_calls, [call]);
+        assert_eq!(messages[2].tool_call_id.as_deref(), Some("id"));
+        assert_eq!(messages[2].text(), r#"{"result":36}"#);
+        assert_eq!(messages[3].text(), messages[2].text());
+    }
+}
