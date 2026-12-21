@@ -65,7 +65,11 @@ impl Checkpointer for SqliteCheckpointer {
             return Ok(());
         }
 
-        let mut tx = self.pool.begin().await.map_err(persistence)?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(persistence)?;
         let mut next = next_seq(DatabaseTransaction::Sqlite(&mut tx), thread_id).await?;
 
         for mut message in messages {

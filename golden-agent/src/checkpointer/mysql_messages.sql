@@ -21,3 +21,7 @@ ALTER TABLE messages ADD COLUMN name MEDIUMTEXT NULL;
 ALTER TABLE messages ADD COLUMN reasoning MEDIUMTEXT NULL;
 
 ALTER TABLE messages ADD COLUMN reasoning_signature MEDIUMTEXT NULL;
+
+CREATE TABLE IF NOT EXISTS message_thread_locks (
+    thread_id VARCHAR(191) PRIMARY KEY
+) ENGINE=InnoDB;

@@ -70,6 +70,7 @@ async fn check_turn(cp: &dyn Checkpointer) {
 async fn checkpoint_preserves_tool_turns_and_scopes_visibility_to_one_thread() {
     let cp = InMemoryCheckpointer::new();
     write_turn(&cp).await;
+    concurrent_appends(&cp).await;
     check_turn(&cp).await;
 }
 
@@ -136,6 +137,7 @@ async fn sqlite_reopens_tool_history_and_store_after_pool_shutdown() {
     cp.migrate().await.unwrap();
     store.migrate().await.unwrap();
     write_turn(&cp).await;
+    concurrent_appends(&cp).await;
     write_items(&store).await;
     pool.close().await;
 
@@ -162,4 +164,74 @@ async fn sqlite_matches_literal_segments_and_pages_in_segment_order() {
     assert_eq!(store.search(&prefix, 0, 10).await.unwrap().len(), 2);
     assert_eq!(store.list_namespaces(&prefix, 0, 1).await.unwrap(), [a]);
     assert_eq!(store.list_namespaces(&prefix, 1, 10).await.unwrap(), [b]);
+}
+
+async fn concurrent_appends(cp: &dyn Checkpointer) {
+    let writes = (0..12).map(|i| {
+        let batch = (0..2)
+            .map(|j| {
+                CheckpointMessage::new(
+                    format!("batch-{i}-{j}"),
+                    "parallel",
+                    "run",
+                    0,
+                    Message::user("test"),
+                    100,
+                )
+            })
+            .collect();
+        cp.append("parallel", batch)
+    });
+    futures_util::future::try_join_all(writes).await.unwrap();
+    let rows = cp.load("parallel").await.unwrap();
+    assert_eq!(rows.len(), 24);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.seq, i as u64);
+    }
+    for pair in rows.as_chunks::<2>().0 {
+        assert_eq!(
+            pair[0].id.strip_suffix("-0").unwrap(),
+            pair[1].id.strip_suffix("-1").unwrap()
+        );
+    }
+}
+
+#[cfg(feature = "persistence-mysql")]
+#[tokio::test]
+#[ignore = "requires an empty disposable MySQL database"]
+async fn mysql_checkpoint_round_trip_and_concurrency() {
+    let cp =
+        golden_agent::MySqlCheckpointer::connect(&std::env::var("GOLDEN_TEST_MYSQL_URL").unwrap())
+            .await
+            .unwrap();
+    cp.migrate().await.unwrap();
+    cp.migrate().await.unwrap();
+    write_turn(&cp).await;
+    check_turn(&cp).await;
+    concurrent_appends(&cp).await;
+    let store = golden_agent::MySqlStore::connect(&std::env::var("GOLDEN_TEST_MYSQL_URL").unwrap())
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    write_items(&store).await;
+    check_items(&store).await;
+}
+
+#[cfg(feature = "persistence-postgres")]
+#[tokio::test]
+#[ignore = "requires an empty disposable PostgreSQL database"]
+async fn postgres_persistence_round_trip_and_concurrency() {
+    let url = std::env::var("GOLDEN_TEST_POSTGRES_URL").unwrap();
+    let cp = golden_agent::PostgresCheckpointer::connect(&url)
+        .await
+        .unwrap();
+    cp.migrate().await.unwrap();
+    cp.migrate().await.unwrap();
+    write_turn(&cp).await;
+    check_turn(&cp).await;
+    concurrent_appends(&cp).await;
+    let store = golden_agent::PostgresStore::connect(&url).await.unwrap();
+    store.migrate().await.unwrap();
+    write_items(&store).await;
+    check_items(&store).await;
 }

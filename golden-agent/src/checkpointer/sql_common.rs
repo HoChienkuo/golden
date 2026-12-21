@@ -76,6 +76,12 @@ pub(crate) async fn next_seq(
     let max_seq: Option<i64> = match tx {
         #[cfg(feature = "persistence-mysql")]
         DatabaseTransaction::MySql(tx) => {
+            // Serialize appends before reading MAX, including the first append to an empty thread.
+            sqlx::query("INSERT INTO message_thread_locks (thread_id) VALUES (?) ON DUPLICATE KEY UPDATE thread_id = thread_id")
+                .bind(thread_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(persistence)?;
             sqlx::query_scalar("SELECT MAX(seq) FROM messages WHERE thread_id = ?")
                 .bind(thread_id)
                 .fetch_optional(&mut **tx)
@@ -83,6 +89,12 @@ pub(crate) async fn next_seq(
         }
         #[cfg(feature = "persistence-postgres")]
         DatabaseTransaction::Postgres(tx) => {
+            // Serialize appends before reading MAX, including the first append to an empty thread.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(thread_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(persistence)?;
             sqlx::query_scalar("SELECT MAX(seq) FROM messages WHERE thread_id = $1")
                 .bind(thread_id)
                 .fetch_optional(&mut **tx)
