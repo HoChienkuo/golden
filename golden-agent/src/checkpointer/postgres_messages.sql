@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS messages (
     UNIQUE (thread_id, seq)
 );
 
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS name TEXT;
+
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS reasoning TEXT;
 
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS reasoning_signature TEXT;

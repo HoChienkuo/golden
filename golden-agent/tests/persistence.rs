@@ -14,7 +14,7 @@ async fn write_turn(cp: &dyn Checkpointer) {
     cp.append(
         "a",
         vec![
-            record("q", Message::user("find")),
+            record("q", Message::user("find").name("alice")),
             record("call", Message::assistant("").tool_calls(vec![call])),
         ],
     )
@@ -45,6 +45,10 @@ async fn check_turn(cp: &dyn Checkpointer) {
         ["q", "call", "result"]
     );
     assert!(rows.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+    assert_eq!(
+        Message::from(rows[0].clone()).name.as_deref(),
+        Some("alice")
+    );
     let call = &rows[1].tool_calls[0];
     assert_eq!(call.id, "c1");
     assert_eq!(call.name, "lookup");

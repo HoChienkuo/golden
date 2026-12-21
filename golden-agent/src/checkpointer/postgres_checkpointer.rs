@@ -45,7 +45,7 @@ impl Checkpointer for PostgresCheckpointer {
             r#"
             SELECT id, thread_id, run_id, seq, role, content::text AS content,
                    tool_calls::text AS tool_calls, tool_call_id, reasoning, reasoning_signature, created_at,
-                   is_context
+                   is_context, name
             FROM messages
             WHERE thread_id = $1 AND is_context = TRUE
             ORDER BY created_at ASC, seq ASC

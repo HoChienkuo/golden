@@ -44,7 +44,7 @@ impl Checkpointer for SqliteCheckpointer {
             r#"
             SELECT id, thread_id, run_id, seq, role, content,
                    tool_calls, tool_call_id, reasoning, reasoning_signature, created_at,
-                   is_context
+                   is_context, name
             FROM messages
             WHERE thread_id = ? AND is_context = 1
             ORDER BY created_at ASC, seq ASC

@@ -117,6 +117,7 @@ macro_rules! insert_message {
             .bind(&$message.reasoning_signature)
             .bind($message.created_at)
             .bind($message.is_context)
+            .bind(&$message.name)
             .execute(&mut **$tx)
             .await
             .map(|_| ())
@@ -136,8 +137,8 @@ pub(crate) async fn insert_message(
         DatabaseTransaction::MySql(tx) => insert_message!(
             tx,
             "INSERT INTO messages (id, thread_id, run_id, seq, role, content, tool_calls, \
-             tool_call_id, reasoning, reasoning_signature, created_at, is_context) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             tool_call_id, reasoning, reasoning_signature, created_at, is_context, name) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             message,
             content,
             tool_calls
@@ -146,8 +147,8 @@ pub(crate) async fn insert_message(
         DatabaseTransaction::Postgres(tx) => insert_message!(
             tx,
             "INSERT INTO messages (id, thread_id, run_id, seq, role, content, tool_calls, \
-             tool_call_id, reasoning, reasoning_signature, created_at, is_context) \
-             VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8, $9, $10, $11, $12)",
+             tool_call_id, reasoning, reasoning_signature, created_at, is_context, name) \
+             VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8, $9, $10, $11, $12, $13)",
             message,
             content,
             tool_calls
@@ -156,8 +157,8 @@ pub(crate) async fn insert_message(
         DatabaseTransaction::Sqlite(tx) => insert_message!(
             tx,
             "INSERT INTO messages (id, thread_id, run_id, seq, role, content, tool_calls, \
-             tool_call_id, reasoning, reasoning_signature, created_at, is_context) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             tool_call_id, reasoning, reasoning_signature, created_at, is_context, name) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             message,
             content,
             tool_calls
@@ -183,6 +184,7 @@ pub(crate) struct MessageRow {
     pub run_id: String,
     pub seq: i64,
     pub role: String,
+    pub name: Option<String>,
     pub content: String,
     pub tool_calls: Option<String>,
     pub tool_call_id: Option<String>,
@@ -200,6 +202,7 @@ pub(crate) fn row_to_message(row: MessageRow) -> Result<CheckpointMessage, Error
         run_id,
         seq,
         role,
+        name,
         content,
         tool_calls,
         tool_call_id,
@@ -214,6 +217,7 @@ pub(crate) fn row_to_message(row: MessageRow) -> Result<CheckpointMessage, Error
         run_id,
         seq: seq as u64,
         role: parse_role(&role)?,
+        name,
         content: serde_json::from_str(&content).map_err(persistence)?,
         tool_calls: match tool_calls {
             Some(json) => serde_json::from_str(&json).map_err(persistence)?,

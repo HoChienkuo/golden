@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS messages (
     KEY idx_messages_thread_ctx (thread_id, is_context, created_at, seq)
 );
 
+ALTER TABLE messages ADD COLUMN name MEDIUMTEXT NULL;
+
 ALTER TABLE messages ADD COLUMN reasoning MEDIUMTEXT NULL;
 
 ALTER TABLE messages ADD COLUMN reasoning_signature MEDIUMTEXT NULL;

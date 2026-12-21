@@ -30,6 +30,10 @@ pub struct CheckpointMessage {
     /// The role of the message author.
     pub role: Role,
 
+    /// Optional author name supplied to the model.
+    #[serde(default)]
+    pub name: Option<String>,
+
     /// The message content.
     pub content: Content,
 
@@ -75,6 +79,7 @@ impl CheckpointMessage {
             run_id: run_id.into(),
             seq,
             role: message.role,
+            name: message.name,
             content: message.content,
             tool_calls: message.tool_calls,
             tool_call_id: message.tool_call_id,
@@ -98,6 +103,7 @@ impl CheckpointMessage {
             run_id: msg.run_id.clone().unwrap_or_else(|| run_id.to_string()),
             seq: 0,
             role: msg.role,
+            name: msg.name.clone(),
             content: msg.content.clone(),
             tool_calls: msg.tool_calls.clone(),
             tool_call_id: msg.tool_call_id.clone(),
@@ -123,7 +129,7 @@ impl From<CheckpointMessage> for Message {
         Message {
             role: stored.role,
             content: stored.content,
-            name: None,
+            name: stored.name,
             tool_calls: stored.tool_calls,
             tool_call_id: stored.tool_call_id,
             reasoning: stored.reasoning,
@@ -160,11 +166,13 @@ mod tests {
                 }),
             ],
         );
+        let message = message.name("author");
         let expected = message.content.clone();
         let stored = CheckpointMessage::from_message(&message, "thread-1", "run-1");
         let restored: Message = stored.into();
 
         assert_eq!(restored.content, expected);
+        assert_eq!(restored.name.as_deref(), Some("author"));
         assert_eq!(restored.tool_calls.len(), 1);
     }
 
