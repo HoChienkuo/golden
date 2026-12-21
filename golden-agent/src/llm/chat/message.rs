@@ -29,23 +29,30 @@ pub enum Content {
 }
 
 impl Content {
-    /// Returns the first text of this content, if any.
-    pub fn as_text(&self) -> Option<&str> {
+    /// Returns the concatenated text of this content, if any.
+    pub fn as_text(&self) -> Option<std::borrow::Cow<'_, str>> {
         match self {
-            Content::Text(text) => Some(text),
-            Content::Parts(parts) => parts.iter().find_map(|part| match part {
-                ContentPart::Text { text } => Some(text.as_str()),
-                ContentPart::ToolResult { content, .. } => Some(content.as_str()),
-                ContentPart::ImageUrl { .. }
-                | ContentPart::Reasoning { .. }
-                | ContentPart::OpaqueReasoning { .. }
-                | ContentPart::ToolCall(_) => None,
-            }),
+            Content::Text(text) => Some(text.as_str().into()),
+            Content::Parts(parts) => parts
+                .iter()
+                .filter_map(|part| match part {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    ContentPart::ToolResult { content, .. } => Some(content.as_str()),
+                    ContentPart::ImageUrl { .. }
+                    | ContentPart::Reasoning { .. }
+                    | ContentPart::OpaqueReasoning { .. }
+                    | ContentPart::ToolCall(_) => None,
+                })
+                .map(std::borrow::Cow::Borrowed)
+                .reduce(|mut text, next| {
+                    text.to_mut().push_str(&next);
+                    text
+                }),
         }
     }
 
-    /// Returns the first text of this content, or an empty string.
-    pub fn text(&self) -> &str {
+    /// Returns the concatenated text of this content, or an empty string.
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
         self.as_text().unwrap_or_default()
     }
 
@@ -189,7 +196,7 @@ pub struct Message {
 impl Message {
     /// Constructs a message from a role and content.
     pub fn new(role: Role, content: impl Into<Content>) -> Self {
-        Self {
+        let mut message = Self {
             role,
             content: content.into(),
             name: None,
@@ -201,7 +208,9 @@ impl Message {
             run_id: None,
             is_context: true,
             created_at: None,
-        }
+        };
+        message.sync_legacy_fields();
+        message
     }
 
     /// Constructs a message from an ordered list of content blocks.
@@ -210,9 +219,7 @@ impl Message {
     /// providers that support ordered blocks use [`Self::content`] as the
     /// authoritative representation.
     pub fn parts(role: Role, parts: impl IntoIterator<Item = ContentPart>) -> Self {
-        let mut message = Self::new(role, Content::Parts(parts.into_iter().collect()));
-        message.sync_legacy_fields();
-        message
+        Self::new(role, Content::Parts(parts.into_iter().collect()))
     }
 
     /// Constructs a system message.
@@ -390,8 +397,8 @@ impl Message {
         self
     }
 
-    /// Returns the first text of this message, or an empty string.
-    pub fn text(&self) -> &str {
+    /// Returns the concatenated text of this message, or an empty string.
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
         self.content.text()
     }
 
@@ -438,4 +445,28 @@ fn default_true() -> bool {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constructors_preserve_calls_and_join_visible_text() {
+        let parts = vec![
+            ContentPart::Text { text: "one".into() },
+            ContentPart::ToolCall(ToolCall {
+                id: "id".into(),
+                name: "tool".into(),
+                arguments: "{}".into(),
+            }),
+            ContentPart::Text {
+                text: " two".into(),
+            },
+        ];
+        let message = Message::new(Role::Assistant, Content::Parts(parts.clone()));
+        assert_eq!(message, Message::parts(Role::Assistant, parts));
+        assert_eq!(message.tool_calls.len(), 1);
+        assert_eq!(message.text(), "one two");
+    }
 }

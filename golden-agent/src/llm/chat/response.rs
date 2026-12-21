@@ -24,7 +24,7 @@ pub struct ChatResponse {
 
 impl ChatResponse {
     /// Returns the assistant's text, or an empty string.
-    pub fn text(&self) -> &str {
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
         self.message.text()
     }
 
@@ -64,7 +64,7 @@ impl ChatResponse {
     /// ```
     pub fn structured<T: DeserializeOwned>(&self) -> Result<T, Error> {
         let text = self.text();
-        serde_json::from_str(strip_json_fence(text)).map_err(|source| {
+        serde_json::from_str(strip_json_fence(&text)).map_err(|source| {
             Error::InvalidStructuredOutput {
                 source,
                 raw: text.to_string(),

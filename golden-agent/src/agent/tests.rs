@@ -29,7 +29,7 @@ impl ChatModel for EchoSystemPrompt {
     fn chat_stream(&self, request: &ChatRequest) -> ChatStream<'_> {
         let system = &request.messages[0];
         assert_eq!(system.role, Role::System);
-        let event = ChatEvent::Text(system.text().to_owned());
+        let event = ChatEvent::Text(system.text().into_owned());
         Box::pin(futures_util::stream::iter([
             Ok(event),
             Ok(ChatEvent::Usage(usage())),
@@ -376,7 +376,7 @@ impl ChatModel for BudgetModel {
         let message = self.respond(request);
         let event = match message.tool_calls.first() {
             Some(call) => ChatEvent::ToolCall(call.clone()),
-            None => ChatEvent::Text(message.text().to_owned()),
+            None => ChatEvent::Text(message.text().into_owned()),
         };
         Box::pin(futures_util::stream::iter([Ok(event)]))
     }
@@ -525,7 +525,7 @@ impl ChatModel for ToolRound {
     fn chat_stream(&self, request: &ChatRequest) -> ChatStream<'_> {
         let (message, usage) = self.respond(request);
         let mut events = if message.tool_calls.is_empty() {
-            vec![ChatEvent::Text(message.text().to_owned())]
+            vec![ChatEvent::Text(message.text().into_owned())]
         } else {
             message
                 .tool_calls

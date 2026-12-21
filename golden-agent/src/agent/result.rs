@@ -35,7 +35,7 @@ impl AgentResult {
     }
 
     /// The final assistant text, or an empty string.
-    pub fn text(&self) -> &str {
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
         self.message().map(Message::text).unwrap_or_default()
     }
 
