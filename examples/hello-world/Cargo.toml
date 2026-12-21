@@ -6,6 +6,6 @@ authors.workspace = true
 publish = false
 
 [dependencies]
-golden-boot = { path = "../../golden-boot"}
+golden-boot.workspace = true
 serde = { version = "1", features = ["derive"] }
 thiserror.workspace = true

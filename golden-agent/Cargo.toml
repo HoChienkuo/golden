@@ -1,6 +1,6 @@
 [package]
 name = "golden-agent"
-version = "0.1.12"
+version.workspace = true
 edition.workspace = true
 authors.workspace = true
 description = "An annotation-driven agent engineering framework for Rust"
@@ -20,8 +20,8 @@ bytes.workspace = true
 async-trait.workspace = true
 async-stream.workspace = true
 
-golden-macros = { version = "0.1.13", path = "../golden-macros", features = ["agent"] }
-golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-features = false, features = ["tool"] }
+golden-macros = { workspace = true, default-features = true, features = ["agent"] }
+golden-kernel = { workspace = true, features = ["tool"] }
 sqlx = { workspace = true, optional = true}
 uuid.workspace = true
 

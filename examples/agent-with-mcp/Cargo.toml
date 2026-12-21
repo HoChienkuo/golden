@@ -5,9 +5,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
-golden-agent = { path = "../../golden-agent" }
-golden-boot = { path = "../../golden-boot" }
-golden-mcp = { path = "../../golden-mcp", features = ["http"] }
+golden-agent.workspace = true
+golden-boot.workspace = true
+golden-mcp = { workspace = true, features = ["http"] }
 
 tokio = { workspace = true }
 serde_json.workspace = true

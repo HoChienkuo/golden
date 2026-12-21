@@ -1,6 +1,6 @@
 [package]
 name = "golden-mcp"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 authors.workspace = true
 description = "Model Context Protocol (MCP) support for Golden: expose registered tools to MCP hosts and consume remote MCP tools"
@@ -31,8 +31,8 @@ eventsource-stream = { version = "0.2", optional = true }
 base64 = { version = "0.22", optional = true }
 bytes = { workspace = true, optional = true }
 
-golden-kernel = { version = "0.1.14", path = "../golden-kernel", default-features = false, features = ["tool"] }
-golden-macros = { version = "0.1.14", path = "../golden-macros", default-features = false, features = ["agent"] }
+golden-kernel = { workspace = true, features = ["tool"] }
+golden-macros = { workspace = true, features = ["agent"] }
 
 [dev-dependencies]
 rmcp = { version = "2.2", default-features = false, features = ["client", "server"] }

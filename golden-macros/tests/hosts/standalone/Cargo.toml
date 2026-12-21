@@ -9,4 +9,4 @@ name = "standalone"
 path = "host.rs"
 
 [dev-dependencies]
-golden-mcp = { path = "../../../../golden-mcp" }
+golden-mcp.workspace = true

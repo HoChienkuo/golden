@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "agent-with-mcp"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "golden-agent",
  "golden-boot",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "article-server"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "golden-boot",
  "serde",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "golden-agent"
-version = "0.1.12"
+version = "0.2.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "golden-boot"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "golden-kernel",
  "golden-macros",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "golden-kernel"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "golden-macros"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "http",
  "proc-macro-crate",
@@ -937,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "golden-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "golden-tools"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "csv",
@@ -1013,7 +1013,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hello-world"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "golden-boot",
  "serde",

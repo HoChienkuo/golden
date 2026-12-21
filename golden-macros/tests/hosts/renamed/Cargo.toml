@@ -9,4 +9,4 @@ name = "renamed"
 path = "host.rs"
 
 [dev-dependencies]
-mcp-host = { package = "golden-mcp", path = "../../../../golden-mcp" }
+mcp-host.workspace = true

@@ -9,5 +9,5 @@ name = "multiple"
 path = "host.rs"
 
 [dev-dependencies]
-agent-host = { package = "golden-agent", path = "../../../../golden-agent" }
-golden-mcp = { path = "../../../../golden-mcp" }
+agent-host.workspace = true
+golden-mcp.workspace = true

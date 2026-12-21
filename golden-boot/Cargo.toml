@@ -8,8 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-golden-kernel = { version = "0.1.13", path = "../golden-kernel", default-features = false, features = ["web"] }
-golden-macros = { version = "0.1.13", path = "../golden-macros" }
+golden-kernel = { workspace = true, features = ["web"] }
+golden-macros = { workspace = true, default-features = true }
 
 [dev-dependencies]
 serde.workspace = true

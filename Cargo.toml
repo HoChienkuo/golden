@@ -14,13 +14,23 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.14"
+version = "0.2.0"
 edition = "2024"
 authors = ["HoChienkuo <he-jianguo@qq.com>"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/HoChienkuo/golden"
 
 [workspace.dependencies]
+golden-agent = { version = "0.2.0", path = "golden-agent" }
+golden-boot = { version = "0.2.0", path = "golden-boot" }
+golden-kernel = { version = "0.2.0", path = "golden-kernel", default-features = false }
+golden-macros = { version = "0.2.0", path = "golden-macros", default-features = false }
+golden-mcp = { version = "0.2.0", path = "golden-mcp" }
+
+# Renamed dependencies exercise tool macro crate resolution in test hosts.
+agent-host = { package = "golden-agent", version = "0.2.0", path = "golden-agent" }
+mcp-host = { package = "golden-mcp", version = "0.2.0", path = "golden-mcp" }
+
 axum = {
     version = "0.8",
     features = ["multipart"]
