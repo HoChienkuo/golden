@@ -505,12 +505,17 @@ impl Tool for Steps {
 #[tokio::test]
 async fn progress_reaches_the_handler_over_stdio() {
     let recorder = Arc::new(Recorder(std::sync::Mutex::new(Vec::new())));
-    let handler = Arc::clone(&recorder) as Arc<dyn ProgressHandler>;
+    let previous = Arc::new(Recorder(Default::default()));
     let server = Server::new(vec![Arc::new(Steps) as Arc<dyn Tool>]).unwrap();
-    let (client, handle) = connected_builder(server, |client| client.with_progress(handler));
+    let (client, handle) = connected_builder(server, |client| {
+        client
+            .with_progress(previous.clone())
+            .with_progress(recorder.clone())
+    });
 
     client.call_tool("steps", json!({})).await.unwrap();
 
+    assert!(previous.0.lock().unwrap().is_empty());
     let seen = recorder.0.lock().unwrap().clone();
     assert_eq!(
         seen,

@@ -901,16 +901,19 @@ impl Tool for Steps {
 async fn progress_arrives_over_the_sse_response_stream() {
     let server = Server::new(vec![Arc::new(Steps) as Arc<dyn Tool>]).unwrap();
     let (url, handle) = spawn_http(server, HttpConfig::new().with_streaming(true)).await;
-    let recorder = Arc::new(Recorder(std::sync::Mutex::new(Vec::new())));
+    let previous = Arc::new(Recorder(Default::default()));
+    let recorder = Arc::new(Recorder(Default::default()));
     let client = Arc::new(
         Client::http(url)
             .unwrap()
-            .with_progress(Arc::clone(&recorder) as Arc<dyn ProgressHandler>),
+            .with_progress(previous.clone())
+            .with_progress(recorder.clone()),
     );
 
     let result = client.call_tool("steps", json!({})).await.unwrap();
     assert!(!result.fields.is_error);
 
+    assert!(previous.0.lock().unwrap().is_empty());
     assert_eq!(
         recorder.0.lock().unwrap().clone(),
         vec![1.0, 2.0],

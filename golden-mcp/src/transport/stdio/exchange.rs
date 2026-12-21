@@ -120,8 +120,7 @@ impl Exchange for StdioExchange {
     }
 
     fn set_progress(&self, progress: Arc<Progress>) {
-        // A second handler would be a builder called twice; the first wins, which
-        // matches the read loop already holding this cell.
+        // The client replaces handlers inside this shared sink.
         let _ = self.progress.set(progress);
     }
 }

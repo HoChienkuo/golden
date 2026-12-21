@@ -159,6 +159,8 @@ impl Client {
 
     /// Reports progress on calls made through this client to `handler`.
     ///
+    /// Calling this method again replaces the previous handler.
+    ///
     /// Installing a handler is what opts a call in: each attempt advertises a
     /// `progressToken` in its `_meta`, and the server may then report against
     /// it until that attempt completes. The token is unique to the attempt, so
@@ -167,6 +169,10 @@ impl Client {
     /// sent and the server has nothing to report under. The legacy revision
     /// has no `_meta`, so it carries no progress request.
     pub fn with_progress(mut self, handler: Arc<dyn ProgressHandler>) -> Self {
+        if let Some(sink) = &self.progress {
+            sink.replace_handler(handler);
+            return self;
+        }
         let sink = Arc::new(Progress::new(handler));
         self.exchange.set_progress(Arc::clone(&sink));
         self.progress = Some(sink);

@@ -14,8 +14,8 @@
 //! handed to the handler.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::async_trait;
 use crate::protocol::notifications::ProgressParams;
@@ -58,31 +58,43 @@ pub trait ProgressHandler: Send + Sync {
 /// Shared with the transport, which delivers notifications from its own read
 /// path and so cannot borrow the client.
 pub(crate) struct Progress {
-    handler: std::sync::Arc<dyn ProgressHandler>,
-    active: Mutex<HashSet<ProgressToken>>,
+    state: Mutex<ProgressState>,
     next: AtomicI64,
+}
+
+struct ProgressState {
+    handler: Arc<dyn ProgressHandler>,
+    active: HashSet<ProgressToken>,
 }
 
 impl Progress {
     /// Reports to `handler`, with no requests in flight yet.
-    pub(crate) fn new(handler: std::sync::Arc<dyn ProgressHandler>) -> Self {
+    pub(crate) fn new(handler: Arc<dyn ProgressHandler>) -> Self {
         Self {
-            handler,
-            active: Mutex::new(HashSet::new()),
+            state: Mutex::new(ProgressState {
+                handler,
+                active: HashSet::new(),
+            }),
             next: AtomicI64::new(1),
         }
+    }
+
+    /// Keeps the transport's registry and token sequence when replacing the handler.
+    pub(super) fn replace_handler(&self, handler: Arc<dyn ProgressHandler>) {
+        let previous = std::mem::replace(&mut self.lock().handler, handler);
+        drop(previous);
     }
 
     /// Mints a token and marks it active, returning it for the request's `_meta`.
     pub(crate) fn begin(&self) -> ProgressToken {
         let token = ProgressToken::Number(self.next.fetch_add(1, Ordering::Relaxed));
-        self.lock().insert(token.clone());
+        self.lock().active.insert(token.clone());
         token
     }
 
     /// Retires a token, so any later report against it is ignored.
     pub(crate) fn finish(&self, token: &ProgressToken) {
-        self.lock().remove(token);
+        self.lock().active.remove(token);
     }
 
     /// Delivers an update, but only for a request still in flight.
@@ -91,15 +103,19 @@ impl Progress {
     /// specification allows notifications only for an active request, and a peer
     /// reporting after completion must not reach the handler.
     pub(crate) async fn deliver(&self, update: ProgressParams) {
-        if !self.lock().contains(&update.progress_token) {
-            return;
-        }
-        self.handler.progress(&update).await;
+        let handler = {
+            let state = self.lock();
+            if !state.active.contains(&update.progress_token) {
+                return;
+            }
+            Arc::clone(&state.handler)
+        };
+        handler.progress(&update).await;
     }
 
     /// Locks the active set, tolerating a panic in another holder.
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<ProgressToken>> {
-        self.active
+    fn lock(&self) -> std::sync::MutexGuard<'_, ProgressState> {
+        self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -108,7 +124,6 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Counts the updates a handler actually sees.
