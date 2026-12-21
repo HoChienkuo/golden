@@ -97,7 +97,7 @@ impl Store for MySqlStore {
     async fn get(&self, namespace: &Namespace, key: &str) -> Result<Option<StoreItem>, Error> {
         let row = sqlx::query_as::<_, ItemRow>(
             r#"
-            SELECT namespace, `key`, value, created_at, updated_at
+            SELECT namespace, `key`, CAST(value AS CHAR CHARACTER SET utf8mb4) AS value, created_at, updated_at
             FROM store_items
             WHERE namespace = ? AND `key` = ?
             "#,
@@ -119,7 +119,7 @@ impl Store for MySqlStore {
     ) -> Result<Vec<StoreItem>, Error> {
         let rows = sqlx::query_as::<_, ItemRow>(
             r#"
-            SELECT namespace, `key`, value, created_at, updated_at
+            SELECT namespace, `key`, CAST(value AS CHAR CHARACTER SET utf8mb4) AS value, created_at, updated_at
             FROM store_items
             WHERE namespace LIKE ? ESCAPE '\\'
             ORDER BY updated_at DESC, `key` ASC

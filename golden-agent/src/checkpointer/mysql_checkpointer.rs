@@ -44,8 +44,8 @@ impl Checkpointer for MySqlCheckpointer {
     async fn load(&self, thread_id: &str) -> Result<Vec<CheckpointMessage>, Error> {
         let rows = sqlx::query_as::<_, MessageRow>(
             r#"
-            SELECT id, thread_id, run_id, seq, role, content,
-                   tool_calls, tool_call_id, reasoning, reasoning_signature, created_at,
+            SELECT id, thread_id, run_id, seq, role, CAST(content AS CHAR CHARACTER SET utf8mb4) AS content,
+                   CAST(tool_calls AS CHAR CHARACTER SET utf8mb4) AS tool_calls, tool_call_id, reasoning, reasoning_signature, created_at,
                    is_context, name
             FROM messages
             WHERE thread_id = ? AND is_context = 1
