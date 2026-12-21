@@ -306,6 +306,7 @@ async fn both_paths_reject_filtered_or_truncated_calls_before_execution() {
                 .unwrap(),
             stream.next().await.unwrap().unwrap_err(),
         ];
+        assert_eq!(stream.usage(), Some(&usage()));
         for error in errors {
             assert!(matches!(
                 (&reason, error),
@@ -682,7 +683,7 @@ async fn batch_never_starts_more_calls_than_the_limit() {
     }
     for (limit, expected) in [(0, 1), (1, 1), (2, 2), (8, 4)] {
         let tool = Arc::new(Blocked(AtomicUsize::new(0)));
-        let mut batch = Box::pin(super::execute_tool_batch(
+        let mut batch = Box::pin(super::batch::execute_tool_batch(
             tool.clone(),
             vec![FinishedModel::call(); 4],
             limit,
@@ -1032,30 +1033,69 @@ async fn queued_calls_use_the_same_snapshot_after_registry_clear() {
     assert!(agent.tools_snapshot().is_empty());
 }
 
-#[tokio::test]
-async fn return_direct_persists_the_entire_step_in_one_append() {
-    #[derive(Clone, Default)]
-    struct Batches(Arc<Mutex<Vec<Vec<Message>>>>);
+#[derive(Clone, Default)]
+struct Batches(Arc<Mutex<Vec<Vec<Message>>>>);
 
-    #[async_trait]
-    impl Checkpointer for Batches {
-        async fn load(&self, _: &str) -> Result<Vec<CheckpointMessage>, Error> {
-            Ok(Vec::new())
-        }
-
-        async fn append(&self, _: &str, messages: Vec<CheckpointMessage>) -> Result<(), Error> {
-            self.0
-                .lock()
-                .unwrap()
-                .push(messages.into_iter().map(Message::from).collect());
-            Ok(())
-        }
-
-        async fn set_context(&self, _: &str, _: &[String], _: bool) -> Result<(), Error> {
-            unreachable!()
-        }
+#[async_trait]
+impl Checkpointer for Batches {
+    async fn load(&self, _: &str) -> Result<Vec<CheckpointMessage>, Error> {
+        Ok(Vec::new())
     }
 
+    async fn append(&self, _: &str, messages: Vec<CheckpointMessage>) -> Result<(), Error> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(messages.into_iter().map(Message::from).collect());
+        Ok(())
+    }
+
+    async fn set_context(&self, _: &str, _: &[String], _: bool) -> Result<(), Error> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn both_paths_checkpoint_each_completed_model_step_once() {
+    for streaming in [false, true] {
+        let batches = Batches::default();
+        let agent = Agent::builder()
+            .model(ToolRound::new(vec![FinishedModel::call()]))
+            .request(ChatRequest::new("mock"))
+            .tools(ToolSet::new().with_tool(CountingTool(Arc::default())))
+            .checkpointer(batches.clone())
+            .build()
+            .unwrap();
+        let mut context = Context::new();
+        context.insert(ThreadId("thread".into()));
+        if streaming {
+            let mut stream = agent.stream_with_context(Message::user("go"), context);
+            while let Some(event) = stream.next().await {
+                if event.unwrap() == AgentEvent::Done {
+                    assert_eq!(batches.0.lock().unwrap().len(), 2);
+                }
+            }
+        } else {
+            agent
+                .invoke_with_context(Message::user("go"), context)
+                .await
+                .unwrap();
+        }
+        let batches = batches.0.lock().unwrap();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(
+            batches[0].iter().map(|m| m.role).collect::<Vec<_>>(),
+            [Role::User, Role::Assistant, Role::Tool]
+        );
+        assert_eq!(batches[0][2].tool_call_id.as_deref(), Some("id"));
+        assert_eq!(batches[1].len(), 1);
+        assert_eq!(batches[1][0].role, Role::Assistant);
+        assert_eq!(batches[1][0].text(), "done");
+    }
+}
+
+#[tokio::test]
+async fn return_direct_persists_the_entire_step_in_one_append() {
     for streaming in [false, true] {
         let batches = Batches::default();
         let call = FinishedModel::call();
