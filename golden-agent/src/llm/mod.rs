@@ -4,6 +4,7 @@ mod http;
 mod llamacpp;
 mod models;
 mod ollama;
+mod sse;
 
 pub mod chat;
 pub mod openai;

@@ -99,6 +99,20 @@ impl HttpTransport {
     }
 }
 
+/// Send a prepared request, preserving the provider's error body on failure.
+/// Callers apply non-streaming timeouts before passing the request here.
+pub(super) async fn send(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, crate::Error> {
+    let response = request.send().await?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.json::<crate::ApiErrorBody>().await.ok();
+        return Err(crate::Error::api(status, body));
+    }
+    Ok(response)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

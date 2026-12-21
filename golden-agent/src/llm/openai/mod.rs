@@ -3,6 +3,7 @@ mod message;
 mod models;
 mod request;
 mod response;
+mod stream;
 mod tool;
 mod translate;
 
