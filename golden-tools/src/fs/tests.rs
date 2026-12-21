@@ -281,6 +281,29 @@ async fn read_file_respects_line_ranges_and_workspace_paths() {
 }
 
 #[tokio::test]
+async fn read_file_resumes_when_the_total_line_count_is_unknown() {
+    let workspace = TestWorkspace::new();
+    let tool = ReadFileTool::new(&workspace.0).unwrap();
+    let mut text = "line\n".repeat(400);
+    text.push_str("resume here\n");
+    text.push_str(&("x".repeat(1023) + "\n").repeat(4096));
+    fs::write(workspace.0.join("large.txt"), text).unwrap();
+
+    let first = call(&tool, json!({ "path": "large.txt" })).await;
+    assert_eq!(first.get("total_lines"), Some(&Value::Null));
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["next_start"], 401);
+
+    let next = call(
+        &tool,
+        json!({ "path": "large.txt", "start_line": first["next_start"], "end_line": 401 }),
+    )
+    .await;
+    assert_eq!(next["content"], "resume here\n");
+    assert_eq!(next["total_lines"], 4497);
+}
+
+#[tokio::test]
 async fn oversized_line_counts_once_even_at_the_read_boundary() {
     let workspace = TestWorkspace::new();
     let tool = ReadFileTool::new(&workspace.0).unwrap();

@@ -49,8 +49,9 @@ impl Tool for ReadFileTool {
         ToolSpec::builtin::<Arguments>(
             NAME,
             "Read a range of lines from a UTF-8 file in the workspace. Returns up to 400 lines and \
-             64 KiB; when truncated is true, next_start is the first unread line and total_lines is \
-             the whole file, so request the remaining ranges together instead of one per turn.",
+             64 KiB. total_lines is the file's line count, or null if the remaining scan exceeds \
+             4 MiB or fails. When truncated is true, pass next_start as start_line to resume \
+             at the first unread line, even if total_lines is null.",
         )
         .with_annotations(ToolAnnotations::READ_ONLY)
     }
