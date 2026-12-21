@@ -67,10 +67,10 @@ pub fn expand(
     let model::Mapping { path, rejection } = syn::parse(arguments)?;
     let mut function = syn::parse::<ItemFn>(item)?;
 
-    validate_path(&path)?;
+    let path_parameters = validate_path(&path)?;
     validate_handler(&function)?;
     let golden_boot = crate_path::golden_boot()?;
-    let handler = expand::handler(&mut function, rejection, &golden_boot)?;
+    let handler = expand::handler(&mut function, &path_parameters, rejection, &golden_boot)?;
     let state_type = handler_state_type(&function)?;
 
     let function_name = &function.sig.ident;
@@ -196,7 +196,7 @@ fn handler_state_type(function: &ItemFn) -> syn::Result<Option<Type>> {
     Ok(state_type)
 }
 
-fn validate_path(path: &LitStr) -> syn::Result<()> {
+fn validate_path(path: &LitStr) -> syn::Result<HashSet<String>> {
     let value = path.value();
 
     if value.is_empty() {
@@ -256,7 +256,7 @@ fn validate_handler(function: &ItemFn) -> syn::Result<()> {
     Ok(())
 }
 
-fn validate_path_segments(path: &LitStr, value: &str) -> syn::Result<()> {
+fn validate_path_segments(path: &LitStr, value: &str) -> syn::Result<HashSet<String>> {
     let mut parameters = HashSet::new();
 
     for segment in value.split('/').skip(1) {
@@ -334,5 +334,5 @@ fn validate_path_segments(path: &LitStr, value: &str) -> syn::Result<()> {
         }
     }
 
-    Ok(())
+    Ok(parameters)
 }

@@ -4,11 +4,13 @@ use super::{
 };
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use std::collections::HashSet;
 use syn::{Error, FnArg, ItemFn, LitStr, Type, ext::IdentExt};
 
 /// Build a route-local extractor while keeping the handler directly callable.
 pub fn handler(
     function: &mut ItemFn,
+    path_parameters: &HashSet<String>,
     rejection: Option<Type>,
     boot: &TokenStream,
 ) -> syn::Result<TokenStream> {
@@ -25,7 +27,18 @@ pub fn handler(
         args.push(var.clone());
         if let Some(mut field) = parse::parse_field(param)? {
             // Use positional bindings so parameter names cannot shadow extraction locals.
-            let key = LitStr::new(&field.ident.unraw().to_string(), field.ident.span());
+            let key = match &field.source {
+                FieldSource::PathVariable { name: Some(name) } => name.clone(),
+                _ => LitStr::new(&field.ident.unraw().to_string(), field.ident.span()),
+            };
+            if matches!(field.source, FieldSource::PathVariable { .. })
+                && !path_parameters.contains(&key.value())
+            {
+                return Err(Error::new_spanned(
+                    &key,
+                    format!("mapping path has no parameter `{{{}}}`", key.value()),
+                ));
+            }
             if matches!(field.source, FieldSource::RequestBody { .. })
                 && body.replace(fields.len()).is_some()
             {
@@ -136,10 +149,7 @@ fn extract(field: &RequestField, key: &LitStr, boot: &TokenStream) -> TokenStrea
     let full = &field.ty;
     let runtime = quote!(#boot::__private::extract);
     let value = match &field.source {
-        FieldSource::PathVariable { name } => {
-            let key = name.as_ref().unwrap_or(key);
-            quote!(#runtime::path(&paths, #key)?)
-        }
+        FieldSource::PathVariable { .. } => quote!(#runtime::path(&paths, #key)?),
         FieldSource::RequestParam { name, default } => {
             let key = name.as_ref().unwrap_or(key);
             let parsed = quote!(#runtime::param::<#ty>(&params, #key)?);

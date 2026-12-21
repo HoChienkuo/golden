@@ -1,0 +1,11 @@
+error: mapping path has no parameter `{user_id}`
+ --> tests/ui/fail/mapping_unknown_path_variable.rs:4:36
+  |
+4 | async fn implicit(#[path_variable] user_id: u64) {}
+  |                                    ^^^^^^^
+
+error: mapping path has no parameter `{user_id}`
+ --> tests/ui/fail/mapping_unknown_path_variable.rs:7:42
+  |
+7 | async fn explicit(#[path_variable(name = "user_id")] id: u64) {}
+  |                                          ^^^^^^^^^
