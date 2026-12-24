@@ -48,13 +48,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Chat** — Use streaming or non-streaming responses, prompt templates, structured output, reasoning and fast mode. Support varies by model.
 - **Tools** — Register functions with `#[tool]` and run tools automatically or in parallel. Optional built-in tools (filesystem, terminal, HTTP fetch, document readers) live in the `golden-tools` crate.
 - **History and memory** — Save conversations with `Checkpointer` and long-term memory with `Store`. Both support in-memory storage, SQLite, MySQL and PostgreSQL.
-- **Middleware** — Retry requests with `Retry` and adapt system prompts with `DynamicPrompt`.
+- **Middleware** — Retry requests with `Retry`, adapt system prompts with `DynamicPrompt`, and compact history with `Compacting`.
 - **Usage** — Track token counts and context usage per request.
 
 ## Roadmap
 
+- [x] History compaction and summaries (`Compacting` middleware)
+- [ ] More compaction triggers (`CacheExpiry` / `Manual` / `ModelRequested`) and compaction events
 - [ ] Gemini support and model fallback
-- [ ] Sliding context windows, history compaction and summaries
 - [ ] Stateful tools and human approval
 - [ ] Text splitting, embeddings and retrieval-augmented generation (RAG)
 - [ ] Multi-agent orchestration and HTTP / SSE endpoints
