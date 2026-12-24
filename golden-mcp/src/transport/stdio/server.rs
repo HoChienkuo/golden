@@ -11,7 +11,9 @@ use crate::Error;
 use crate::protocol::jsonrpc::{Id, Message, Request, Response};
 use crate::protocol::legacy::METHOD_PING;
 use crate::protocol::notifications::{CancelledParams, METHOD_CANCELLED};
+use crate::protocol::subscriptions::METHOD_LISTEN;
 use crate::server::legacy::{self, Session};
+use crate::server::subscription::ListenOutcome;
 use crate::server::{Reporter, Server};
 use crate::transport::progress::{PROGRESS_BUFFER, progress_token};
 use crate::transport::{Connection, Frame, Sender};
@@ -36,6 +38,9 @@ where
     let sender = connection.sender();
     let mut tasks: JoinSet<Id> = JoinSet::new();
     let mut inflight: HashMap<Id, AbortHandle> = HashMap::new();
+    // Listen streams live until cancelled or the connection ends; unlike a
+    // one-shot call they must not be awaited on EOF, or serve would never return.
+    let mut streams: Vec<AbortHandle> = Vec::new();
     let mut session = Session::Open;
 
     loop {
@@ -80,6 +85,7 @@ where
                         let sender = sender.clone();
                         let key = id.clone();
                         let dialect = session;
+                        let is_listen = request.method == METHOD_LISTEN;
                         let abort = tasks.spawn(async move {
                             let response = AssertUnwindSafe(dispatch(&server, request, dialect, &sender))
                                 .catch_unwind().await.unwrap_or_else(|_| Response::error(
@@ -88,6 +94,9 @@ where
                             let _ = sender.send(Message::Response(response)).await;
                             id
                         });
+                        if is_listen {
+                            streams.push(abort.clone());
+                        }
                         inflight.insert(key, abort);
                     }
                     Some(Frame::Message(Message::Notification(note))) => {
@@ -123,6 +132,10 @@ where
     }
 
     // Let in-flight calls finish and flush their responses before closing.
+    // Listen streams, by contrast, are cancelled: they never finish on their own.
+    for handle in streams {
+        handle.abort();
+    }
     while let Some(joined) = tasks.join_next().await {
         if let Ok(id) = joined {
             inflight.remove(&id);
@@ -137,6 +150,11 @@ where
 /// every other request is answered directly. The notifications are written as
 /// they arrive and the response only afterwards, which is the order the protocol
 /// requires: progress must stop once the request completes.
+///
+/// A `subscriptions/listen` is a stream rather than a single answer: the
+/// acknowledgement and every change go out as notifications, and the returned
+/// response is the closing `ListenResult`. The task keeps running until the
+/// peer cancels it (via `notifications/cancelled`) or the connection ends.
 async fn dispatch(
     server: &Arc<Server>,
     request: Request,
@@ -145,6 +163,9 @@ async fn dispatch(
 ) -> Response {
     if dialect == Session::Legacy {
         return legacy::handle_legacy(server, request).await;
+    }
+    if request.method == METHOD_LISTEN {
+        return dispatch_listen(server, request, sender).await;
     }
     let Some(token) = progress_token(&request) else {
         return server.handle(request).await;
@@ -174,6 +195,30 @@ async fn dispatch(
                 }
                 return response;
             }
+        }
+    }
+}
+
+/// Drives a `subscriptions/listen` stream: acknowledge, push changes, close.
+///
+async fn dispatch_listen(server: &Arc<Server>, request: Request, sender: &Sender) -> Response {
+    match server.listen(request) {
+        ListenOutcome::Rejected(response) => response,
+        ListenOutcome::Accepted(mut stream) => {
+            // The acknowledgement must be the stream's first message.
+            let _ = sender
+                .send(Message::Notification(stream.acknowledged()))
+                .await;
+            while let Some(change) = stream.next_change().await {
+                if sender
+                    .send(Message::Notification(change.into_notification()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            stream.closed()
         }
     }
 }

@@ -31,8 +31,9 @@
 //! attempt advertises a `progressToken` and the server may report against it
 //! until that attempt completes. Without a handler no token is sent.
 //!
-//! Only discovery/handshake, `tools/list` and `tools/call` are issued; other
-//! server notifications (subscriptions) are not consumed yet.
+//! Subscriptions are opened with [`Client::subscribe`](crate::client::Client::subscribe),
+//! which returns a [`Subscription`](crate::client::Subscription) yielding the
+//! notifications the server pushes on a `subscriptions/listen` stream.
 //!
 //! ```ignore
 //! use golden_mcp::client::StdioClient;
@@ -56,6 +57,7 @@ mod negotiation;
 mod progress;
 mod remote_tool;
 mod request;
+pub mod subscription;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -65,6 +67,7 @@ pub use elicitation::ElicitationHandler;
 pub use negotiation::Mode;
 pub use progress::ProgressHandler;
 pub use remote_tool::RemoteTool;
+pub use subscription::{Subscription, SubscriptionEvent};
 
 use crate::protocol::types::{DiscoverResult, Implementation, Tool as WireTool};
 use crate::transport::Connection;
@@ -187,5 +190,10 @@ impl Client {
     pub fn invalidate_cache(&self) {
         self.tools_cache.clear();
         self.discover_cache.clear();
+    }
+
+    /// The transport this client speaks over, for sharing with a [`Subscription`].
+    pub(crate) fn exchange(&self) -> Arc<dyn Exchange> {
+        Arc::clone(&self.exchange)
     }
 }

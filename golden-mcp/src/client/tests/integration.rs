@@ -2,6 +2,7 @@ use crate::Error;
 use crate::async_trait;
 use crate::client::{Client, DEFAULT_TIMEOUT, Mode, ProgressHandler};
 use crate::protocol::jsonrpc::{INVALID_PARAMS, Notification};
+use crate::protocol::notifications::ServerNotification;
 use crate::protocol::types::{CacheHint, METHOD_DISCOVER, METHOD_LIST_TOOLS};
 use crate::server::{Server, serve};
 use crate::tool::{Tool, ToolError, ToolSpec};
@@ -129,6 +130,18 @@ fn connected_builder(
     let client = Arc::new(configure(Client::new(Connection::client(ar, aw))));
     let server_conn = Connection::new(br, bw, Role::Server);
     let handle = tokio::spawn(serve(server_conn, Arc::new(server)));
+    (client, handle)
+}
+
+/// Like [`connected_builder`], but the caller keeps its own `Arc<Server>` to
+/// drive `notify_list_changed` from the test.
+fn connected_shared(server: Arc<Server>) -> (Arc<Client>, JoinHandle<Result<(), Error>>) {
+    let (a, b) = duplex(64 * 1024);
+    let (ar, aw) = split(a);
+    let (br, bw) = split(b);
+    let client = Arc::new(Client::new(Connection::client(ar, aw)));
+    let server_conn = Connection::new(br, bw, Role::Server);
+    let handle = tokio::spawn(serve(server_conn, server));
     (client, handle)
 }
 
@@ -561,6 +574,83 @@ async fn ping_is_answered_on_a_stateless_connection_too() {
     let server = Server::new(vec![]).unwrap();
     let (client, handle) = connected_mode(server, Mode::Stateless);
     client.ping().await.unwrap();
+    drop(client);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_subscription_acknowledges_then_receives_a_tool_list_change() {
+    use crate::client::SubscriptionEvent;
+    use crate::protocol::subscriptions::SubscriptionFilter;
+
+    let server = Arc::new(Server::new(vec![Arc::new(Echo) as Arc<dyn Tool>]).unwrap());
+    let (client, handle) = connected_shared(Arc::clone(&server));
+
+    let mut subscription = client.subscribe(SubscriptionFilter::tools()).await.unwrap();
+
+    // The acknowledgement is the first event on the stream.
+    match subscription.next().await.unwrap() {
+        SubscriptionEvent::Notification(ServerNotification::SubscriptionsAcknowledged(params)) => {
+            assert_eq!(params.notifications.tools_list_changed, Some(true));
+        }
+        other => panic!("expected an acknowledgement, got {other:?}"),
+    }
+
+    // A change becomes a tools/list_changed notification on the stream.
+    server.notify_list_changed();
+    match subscription.next().await.unwrap() {
+        SubscriptionEvent::Notification(ServerNotification::ToolsListChanged(params)) => {
+            assert_eq!(
+                params.params.meta.unwrap().subscription_id,
+                Some(subscription.id().clone())
+            );
+        }
+        other => panic!("expected a tool list change, got {other:?}"),
+    }
+
+    drop(subscription);
+    drop(client);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_tool_list_change_invalidates_the_cached_listing() {
+    use crate::protocol::subscriptions::SubscriptionFilter;
+
+    let server = Arc::new(Server::new(vec![Arc::new(Echo) as Arc<dyn Tool>]).unwrap());
+    let (client, handle) = connected_shared(Arc::clone(&server));
+    // Prime the cache.
+    let listed = client.tools().await.unwrap();
+    drop(listed);
+
+    let mut subscription = client.subscribe(SubscriptionFilter::tools()).await.unwrap();
+    let _ack = subscription.next().await.unwrap();
+    server.notify_list_changed();
+    let _change = subscription.next().await.unwrap();
+
+    // Observing the change cleared the cache, so this re-reads rather than
+    // returning the stale listing.
+    let again = client.tools().await.unwrap();
+    assert_eq!(again.len(), 1);
+
+    // Dropping the tool handles matters: each holds an `Arc<Client>`.
+    drop(again);
+    drop(subscription);
+    drop(client);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_subscription_is_refused_in_the_legacy_revision() {
+    use crate::protocol::subscriptions::SubscriptionFilter;
+
+    let server = Server::new(vec![]).unwrap();
+    let (client, handle) = connected_mode(server, Mode::Legacy);
+    let error = client
+        .subscribe(SubscriptionFilter::tools())
+        .await
+        .expect_err("subscriptions/listen is stateless-only");
+    assert!(matches!(error, Error::Protocol { .. }), "{error:?}");
     drop(client);
     handle.await.unwrap().unwrap();
 }

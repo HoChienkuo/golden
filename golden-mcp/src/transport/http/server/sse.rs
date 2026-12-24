@@ -3,10 +3,9 @@ use super::json_error;
 use crate::protocol::{
     Request, Response, RpcError, http::HEADER_ACCEL_BUFFERING, types::ProgressToken,
 };
-use crate::{
-    server::{Reporter, Server},
-    transport::progress::PROGRESS_BUFFER,
-};
+use crate::server::subscription::ListenOutcome;
+use crate::server::{Reporter, Server};
+use crate::transport::progress::PROGRESS_BUFFER;
 use axum::{
     http::StatusCode,
     response::{IntoResponse, Response as HttpResponse, Sse, sse::Event},
@@ -59,6 +58,65 @@ pub(super) fn reported_sse(
         Sse::new(events),
     )
         .into_response()
+}
+
+/// Streams a `subscriptions/listen` response: ack, changes, then close.
+///
+/// A listen is not a single answer but a long-lived stream. The acknowledgement
+/// is the first event, every subscribed change follows, and the closing
+/// `ListenResult` is the final event. A rejected listen (bad version or params)
+/// answers as a plain JSON error, so the client can distinguish the two shapes
+/// by status and content type.
+///
+/// The stream owns the [`ListenStream`](crate::server::subscription::ListenStream);
+/// dropping the response (the client disconnected) drops it, which ends the
+/// waiting. No task is spawned, so cancellation needs no extra machinery.
+pub(super) fn listen_sse(server: &Arc<Server>, request: Request) -> HttpResponse {
+    match server.listen(request) {
+        ListenOutcome::Rejected(response) => {
+            let status = super::status_for(&response);
+            super::json_response(status, &response)
+        }
+        ListenOutcome::Accepted(stream) => {
+            let events = stream::unfold((Some(stream), Phase::Ack), |(stream, phase)| async move {
+                let mut stream = stream?;
+                match phase {
+                    Phase::Ack => {
+                        let ack = stream.acknowledged();
+                        Some((event_of(&ack), (Some(stream), Phase::Changes)))
+                    }
+                    Phase::Changes => match stream.next_change().await {
+                        Some(change) => {
+                            let note = change.into_notification();
+                            Some((event_of(&note), (Some(stream), Phase::Changes)))
+                        }
+                        None => {
+                            let closed = stream.closed();
+                            Some((event_of(&closed), (Some(stream), Phase::Done)))
+                        }
+                    },
+                    // The closing result was the last event.
+                    Phase::Done => None,
+                }
+            });
+            (
+                StatusCode::OK,
+                [(HEADER_ACCEL_BUFFERING, "no")],
+                Sse::new(events),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// Where a listen stream is in its ack → changes → close lifecycle.
+enum Phase {
+    /// The acknowledgement has not been sent yet.
+    Ack,
+    /// Changes are being forwarded.
+    Changes,
+    /// The closing result was emitted; the stream ends next.
+    Done,
 }
 
 /// Serializes one message as an SSE event, dropping it if it cannot encode.

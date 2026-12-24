@@ -198,6 +198,13 @@ HTTP 上的方言支持是不对称的：本 crate 的 HTTP **服务端**只提�
 时，真正的输入请求会作为协议错误上报，而负载卸减（只有 state、没有请求）仍会重试。
 重试次数有本地上限（`Error::TooManyRoundTrips`）。
 
+订阅（`subscriptions/listen`）两端都已实现。`Client::subscribe` 按 `SubscriptionFilter`
+打开一条通知流：首个事件是服务器的确认（acknowledgement），之后每次 `Subscription::next`
+返回服务器推送的变更，直到服务器关闭流（丢弃 `Subscription` 即取消）。收到
+`tools/list_changed` 通知还会清掉客户端的列表缓存，使下次 `Client::tools` 重新读取。
+服务端用 `Server::notify_list_changed` 唤醒所有已订阅的流。stdio 上该流是共享连接上的
+一串帧；Streamable HTTP 上则是 SSE 响应（无论 `HttpConfig::with_streaming` 如何）。
+
 在 Streamable HTTP 上，客户端支持 `x-mcp-header`：工具 `inputSchema` 中标注的参数会被
 镜像到 `Mcp-Param-{Name}` 头（非纯 ASCII 时用 Base64 sentinel 编码），参数缺失或为 `null`
 时则省略该头。若注解违反规范——名称不是 HTTP token、大小写不敏感重复、类型为 `number`
@@ -208,12 +215,12 @@ mismatch 后会重读 schema 并重试一次。stdio 完全忽略这些注解。
 
 尚未实现：
 
-- [ ] 订阅（`subscriptions/listen`）与变更通知
 - [ ] 服务端产出 `input_required`：内核工具契约是一次性的
       （`call(args) -> Result<String, ToolError>`），工具无法在执行中途暂停去索取输入。
       目前只有该流程的客户端一侧。
 - [ ] Resources、prompts 与 completions
 
+订阅与变更通知已实现（`subscriptions/listen`、`notifications/tools/list_changed`）。
 Roots、sampling 与 logging 已被规范弃用（SEP-2577），有意不实现。
 
 ## 许可证

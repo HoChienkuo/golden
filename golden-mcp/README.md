@@ -215,6 +215,16 @@ is present; without it, real input requests are a protocol error, while load
 shedding (state but no requests) is still retried. Attempts are capped locally
 (`Error::TooManyRoundTrips`).
 
+Subscriptions (`subscriptions/listen`) work on both ends. `Client::subscribe`
+opens a stream carrying the notification types in a `SubscriptionFilter`; the
+first event is the server's acknowledgement, and each `Subscription::next` yields
+the changes the server pushes until it closes the stream (dropping the
+`Subscription` cancels it). A `tools/list_changed` notification also clears the
+client's listing cache, so the next `Client::tools` re-reads it. On the server,
+`Server::notify_list_changed` wakes every subscribed stream. Over stdio the
+stream is a sequence of frames on the shared connection; over Streamable HTTP it
+is an SSE response, regardless of `HttpConfig::with_streaming`.
+
 Over Streamable HTTP the client honors `x-mcp-header`: arguments a tool's
 `inputSchema` designates are mirrored into `Mcp-Param-{Name}` headers (Base64
 sentinel-encoded when not plain ASCII), and omitted when absent or `null`. A tool
@@ -229,14 +239,14 @@ ignores the annotations entirely.
 
 Not yet implemented:
 
-- [ ] Subscriptions (`subscriptions/listen`) and change notifications
 - [ ] Server-side production of `input_required`: the kernel tool contract is
       one-shot (`call(args) -> Result<String, ToolError>`), so a tool cannot pause
       mid-execution to ask for input. Only the client half of the flow exists.
 - [ ] Resources, prompts, and completions
 
-Roots, sampling, and logging are deprecated by the specification (SEP-2577) and
-are intentionally not implemented.
+Subscriptions and change notifications are implemented (`subscriptions/listen`,
+`notifications/tools/list_changed`). Roots, sampling, and logging are deprecated
+by the specification (SEP-2577) and are intentionally not implemented.
 
 ## License
 

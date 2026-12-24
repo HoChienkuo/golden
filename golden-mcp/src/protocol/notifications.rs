@@ -273,6 +273,20 @@ impl ServerNotification {
         };
         meta.and_then(|meta| meta.subscription_id.as_ref())
     }
+
+    /// Re-encodes this notification back into its wire form.
+    pub fn into_notification(self) -> Notification {
+        match self {
+            Self::Cancelled(p) => p.into_notification(),
+            Self::Progress(p) => p.into_notification(),
+            Self::ToolsListChanged(p) => p.into_tools_notification(),
+            Self::PromptsListChanged(p) => p.into_prompts_notification(),
+            Self::ResourcesListChanged(p) => p.into_resources_notification(),
+            Self::ResourceUpdated(p) => p.into_notification(),
+            Self::SubscriptionsAcknowledged(p) => p.into_notification(),
+            Self::Other(notification) => notification,
+        }
+    }
 }
 
 /// Decodes a notification's params, treating absent params as an empty object.

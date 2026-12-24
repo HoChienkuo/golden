@@ -38,6 +38,7 @@ use crate::Error;
 use crate::async_trait;
 use crate::client::Client;
 use crate::client::Progress;
+use crate::client::subscription::{SUBSCRIPTION_BUFFER, SubscriptionEvent};
 use crate::protocol::headers::{HeaderParam, header_params, is_safe_integer};
 use crate::protocol::http::{
     ACCEPT_BOTH, CONTENT_TYPE_SSE, HEADER_METHOD, HEADER_NAME, HEADER_PARAM_PREFIX,
@@ -45,9 +46,10 @@ use crate::protocol::http::{
 };
 use crate::protocol::jsonrpc::{Id, Message, Notification, Outcome, Request, Response};
 use crate::protocol::legacy::LEGACY_PROTOCOL_VERSION;
-use crate::protocol::notifications::{METHOD_PROGRESS, ProgressParams};
+use crate::protocol::notifications::{METHOD_PROGRESS, ProgressParams, ServerNotification};
 use crate::protocol::types::{META_PROTOCOL_VERSION, METHOD_CALL_TOOL, PROTOCOL_VERSION};
 use crate::transport::exchange::Exchange;
+use tokio::sync::mpsc;
 
 /// Streamable HTTP: every message is a POST to one endpoint.
 pub(crate) struct HttpExchange {
@@ -142,6 +144,64 @@ impl Exchange for HttpExchange {
 
     fn set_progress(&self, progress: Arc<Progress>) {
         let _ = self.progress.set(progress);
+    }
+
+    async fn listen(
+        &self,
+        params: crate::protocol::subscriptions::ListenParams,
+    ) -> Result<(Id, mpsc::Receiver<SubscriptionEvent>), Error> {
+        let id = Id::Number(self.next_id.fetch_add(1, Ordering::Relaxed));
+        let request = crate::protocol::jsonrpc::Request::new(
+            id.clone(),
+            crate::protocol::subscriptions::METHOD_LISTEN,
+            serde_json::to_value(params)?
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        let body = serde_json::to_value(&request)?;
+        let response = self
+            .send(body, request.method.as_str(), request.params.as_ref())
+            .await?;
+        let status = response.status();
+        let streaming = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with(CONTENT_TYPE_SSE));
+        if !streaming {
+            // A rejected listen (bad version or params) answers as a plain
+            // JSON error rather than opening a stream.
+            let bytes = response
+                .bytes()
+                .await
+                .map_err(|error| Error::Network(error.to_string()))?;
+            if let Ok(parsed) = serde_json::from_slice::<Response>(&bytes) {
+                return match parsed.outcome {
+                    Outcome::Result(value) => {
+                        // A non-streaming result cannot be a live subscription.
+                        Err(Error::Protocol {
+                            code: crate::protocol::jsonrpc::INVALID_REQUEST,
+                            message: "server answered subscriptions/listen without a stream"
+                                .to_owned(),
+                            data: Some(value),
+                        })
+                    }
+                    Outcome::Error(error) => Err(Error::from(error)),
+                };
+            }
+            return Err(Error::Http {
+                status: status.as_u16(),
+                message: String::from_utf8_lossy(&bytes).into_owned(),
+            });
+        }
+
+        let (tx, rx) = mpsc::channel(SUBSCRIPTION_BUFFER);
+        let id_for_task = id.clone();
+        tokio::spawn(async move {
+            read_subscription_stream(response, id_for_task, tx).await;
+        });
+        Ok((id, rx))
     }
 }
 
@@ -367,6 +427,56 @@ impl HttpExchange {
                 }
             }
             Err(error) => Error::Network(error.to_string()),
+        }
+    }
+}
+
+/// Reads a listen's SSE response, routing notifications to the subscriber.
+///
+/// The acknowledgement and every change are forwarded as
+/// [`SubscriptionEvent::Notification`]; the closing `ListenResult` ends the
+/// stream as [`SubscriptionEvent::Closed`] and the task returns. An abrupt
+/// transport end simply drops the sender, so the subscriber sees `None`.
+async fn read_subscription_stream(
+    response: reqwest::Response,
+    id: Id,
+    tx: mpsc::Sender<SubscriptionEvent>,
+) {
+    let mut events = response.bytes_stream().eventsource();
+    while let Some(event) = events.next().await {
+        let Ok(event) = event else {
+            return;
+        };
+        if event.data.is_empty() {
+            continue;
+        }
+        let Ok(message) = serde_json::from_str::<Message>(&event.data) else {
+            continue;
+        };
+        match message {
+            Message::Notification(note) => {
+                let decoded = ServerNotification::from_notification(note);
+                // Only the stream this task owns is forwarded; anything else
+                // belongs to a different request on this connection.
+                if decoded.subscription_id() == Some(&id)
+                    && tx
+                        .send(SubscriptionEvent::Notification(decoded))
+                        .await
+                        .is_err()
+                {
+                    // The subscriber dropped: nothing more to send.
+                    return;
+                }
+            }
+            Message::Response(parsed) => {
+                if parsed.id.as_ref() != Some(&id) {
+                    continue;
+                }
+                // The closing result ends the stream.
+                let _ = tx.send(SubscriptionEvent::Closed).await;
+                return;
+            }
+            Message::Request(_) => {}
         }
     }
 }

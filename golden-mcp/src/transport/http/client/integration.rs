@@ -59,7 +59,13 @@ fn server() -> Server {
 
 /// Serves `config` on an ephemeral localhost port, returning the MCP URL.
 async fn spawn_http(server: Server, config: HttpConfig) -> (String, JoinHandle<()>) {
-    let app = router_with(Arc::new(server), config);
+    spawn_http_shared(Arc::new(server), config).await
+}
+
+/// Like [`spawn_http`], but the caller keeps the `Arc<Server>` to drive
+/// `notify_list_changed` after the server is mounted.
+async fn spawn_http_shared(server: Arc<Server>, config: HttpConfig) -> (String, JoinHandle<()>) {
+    let app = router_with(server, config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -990,6 +996,38 @@ async fn responses_are_gzip_when_the_client_asks_and_readable_either_way() {
     // gzip magic bytes
     assert_eq!(&raw[..2], &[0x1f, 0x8b]);
     handle.abort();
+}
 
+#[tokio::test]
+async fn a_subscription_works_over_real_http_and_receives_changes() {
+    use crate::client::SubscriptionEvent;
+    use crate::protocol::notifications::ServerNotification;
+    use crate::protocol::subscriptions::SubscriptionFilter;
+
+    let server = Arc::new(Server::new(vec![Arc::new(Echo) as Arc<dyn Tool>]).unwrap());
+    let (url, handle) = spawn_http_shared(Arc::clone(&server), HttpConfig::new()).await;
+    let client = Arc::new(Client::http(url).unwrap());
+
+    let mut subscription = client.subscribe(SubscriptionFilter::tools()).await.unwrap();
+
+    match subscription.next().await.unwrap() {
+        SubscriptionEvent::Notification(ServerNotification::SubscriptionsAcknowledged(params)) => {
+            assert_eq!(params.notifications.tools_list_changed, Some(true));
+        }
+        other => panic!("expected an acknowledgement, got {other:?}"),
+    }
+
+    server.notify_list_changed();
+    match subscription.next().await.unwrap() {
+        SubscriptionEvent::Notification(ServerNotification::ToolsListChanged(params)) => {
+            assert_eq!(
+                params.params.meta.unwrap().subscription_id,
+                Some(subscription.id().clone())
+            );
+        }
+        other => panic!("expected a tool list change, got {other:?}"),
+    }
+
+    drop(subscription);
     handle.abort();
 }

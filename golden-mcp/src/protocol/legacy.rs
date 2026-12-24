@@ -114,8 +114,8 @@ pub fn empty_result() -> Map<String, Value> {
 
 /// Picks the `initialize` result fields a legacy peer expects.
 ///
-/// Mirror image of [`legacy_result`]: a result shaped for the stateless
-/// revision drops back to the bare legacy object.
+/// A result shaped for the stateless revision drops back to the bare legacy
+/// object: no `resultType` and no `_meta`.
 pub fn legacy_initialize_result(value: Value) -> Value {
     let mut object = match value {
         Value::Object(object) => object,

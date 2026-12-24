@@ -8,9 +8,13 @@
 //! Stdio correlates ids over one long-lived connection; HTTP carries each request
 //! in its own POST, so it needs no correlation map at all.
 
+use crate::client::subscription::SubscriptionEvent;
+use crate::protocol::jsonrpc::Id;
+use crate::protocol::subscriptions::ListenParams;
 use crate::{Error, async_trait, client::Progress, protocol::Notification};
 use serde_json::{Map, Value};
 use std::{sync::Arc, time::Duration};
+use tokio::sync::mpsc;
 
 /// How one request/notification pair reaches the peer.
 #[async_trait]
@@ -28,6 +32,32 @@ pub(crate) trait Exchange: Send + Sync {
 
     /// Sends a notification, which expects no response.
     async fn notify(&self, notification: Notification) -> Result<(), Error>;
+
+    /// Opens a `subscriptions/listen` stream.
+    ///
+    /// Unlike [`request`](Self::request), the answer is a stream of
+    /// notifications followed, on a clean close, by the stream's result. The
+    /// exchange allocates the id, routes notifications carrying it to the
+    /// returned receiver, and delivers the close as
+    /// [`SubscriptionEvent::Closed`].
+    async fn listen(
+        &self,
+        params: ListenParams,
+    ) -> Result<(Id, mpsc::Receiver<SubscriptionEvent>), Error> {
+        let _ = params;
+        Err(Error::Protocol {
+            code: crate::protocol::jsonrpc::METHOD_NOT_FOUND,
+            message: "subscriptions/listen is not supported by this transport".to_owned(),
+            data: None,
+        })
+    }
+
+    /// Cancels a subscription stream the caller no longer wants.
+    ///
+    /// Best effort: the transport drops the route and, where the revision has
+    /// one, tells the server the request is cancelled. A transport that holds
+    /// the stream in a task simply lets it end.
+    fn cancel_listen(&self, _id: &Id) {}
 
     /// Whether this transport requires `x-mcp-header` annotations to be honored.
     ///

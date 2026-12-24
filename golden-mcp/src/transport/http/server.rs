@@ -232,6 +232,13 @@ async fn handle_post(
         return json_response(StatusCode::BAD_REQUEST, &Response::error(request.id, error));
     }
 
+    // `subscriptions/listen` is a stream rather than a single answer. It is
+    // always SSE, regardless of the configured default response shape: a
+    // stream has no single JSON response to fall back to.
+    if request.method == crate::protocol::subscriptions::METHOD_LISTEN {
+        return sse::listen_sse(&state.server, request);
+    }
+
     // A reported call needs its notifications on the wire before the response,
     // so the handling runs concurrently with the stream that carries them. Only
     // a streaming transport can do this; over JSON there is nowhere to put them.
