@@ -77,21 +77,26 @@ async fn checkpoint_preserves_tool_turns_and_scopes_visibility_to_one_thread() {
 async fn write_items(store: &dyn Store) {
     store
         .put_batch(vec![
-            (vec!["user".into(), "a".into()], "key".into(), json!(1)),
+            (vec!["user".into(), "aa".into()], "key".into(), json!(1)),
             (vec!["user".into(), "b".into()], "key".into(), json!(2)),
             (vec!["users".into()], "key".into(), json!(3)),
         ])
         .await
         .unwrap();
     store
-        .put(&vec!["user".into(), "a".into()], "key", json!({"new":true}))
+        .put(
+            &vec!["user".into(), "aa".into()],
+            "key",
+            json!({"new":true}),
+        )
         .await
         .unwrap();
 }
 
 async fn check_items(store: &dyn Store) {
     let prefix = vec!["user".into()];
-    let a = vec!["user".into(), "a".into()];
+    // The encoded "1:b" sorts before "2:aa", reversing the expected page order.
+    let a = vec!["user".into(), "aa".into()];
     let b = vec!["user".into(), "b".into()];
     assert_eq!(
         store.get(&a, "key").await.unwrap().unwrap().value,

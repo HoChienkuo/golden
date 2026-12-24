@@ -3,9 +3,8 @@ use serde_json::Value;
 use sqlx::mysql::MySqlPool;
 
 use crate::Error;
-use crate::store::ns::decode_namespace;
 use crate::store::sql_common::{
-    ItemRow, encode, persistence, prefix_like, row_to_item, value_json,
+    ItemRow, encode, namespace_page, persistence, prefix_like, row_to_item, value_json,
 };
 use crate::store::{Namespace, Store, StoreItem};
 
@@ -157,17 +156,13 @@ impl Store for MySqlStore {
             SELECT DISTINCT namespace
             FROM store_items
             WHERE namespace LIKE ? ESCAPE '\\'
-            ORDER BY namespace ASC
-            LIMIT ? OFFSET ?
             "#,
         )
         .bind(prefix_like(prefix))
-        .bind(limit as i64)
-        .bind(offset as i64)
         .fetch_all(&self.pool)
         .await
         .map_err(persistence)?;
 
-        rows.iter().map(|ns| decode_namespace(ns)).collect()
+        namespace_page(rows, offset, limit)
     }
 }

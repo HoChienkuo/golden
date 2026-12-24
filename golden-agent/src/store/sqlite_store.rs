@@ -3,8 +3,9 @@ use serde_json::Value;
 use sqlx::sqlite::SqlitePool;
 
 use crate::Error;
-use crate::store::ns::decode_namespace;
-use crate::store::sql_common::{ItemRow, encode, persistence, row_to_item, value_json};
+use crate::store::sql_common::{
+    ItemRow, encode, namespace_page, persistence, row_to_item, value_json,
+};
 use crate::store::{Namespace, Store, StoreItem};
 
 const DDL: &str = include_str!("sqlite_store.sql");
@@ -159,12 +160,6 @@ impl Store for SqliteStore {
         .await
         .map_err(persistence)?;
 
-        // Length prefixes change lexical order. Sort decoded segments before paging.
-        let mut namespaces = rows
-            .iter()
-            .map(|ns| decode_namespace(ns))
-            .collect::<Result<Vec<_>, _>>()?;
-        namespaces.sort_unstable();
-        Ok(namespaces.into_iter().skip(offset).take(limit).collect())
+        namespace_page(rows, offset, limit)
     }
 }
