@@ -71,6 +71,9 @@ pub struct AgentConfig {
     ///
     /// When `true`, the first observed error stops scheduling queued calls.
     /// Side effects of calls already in flight cannot be rolled back.
+    /// The step that aborted is not written to the checkpointer: the persisted
+    /// history stays at the last completed step, so a resumed thread replays
+    /// the failed step instead of a partial one.
     /// When `false` (the default), a tool error becomes a tool message so the
     /// model can react to it.
     pub abort_on_tool_error: bool,

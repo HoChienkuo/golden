@@ -18,10 +18,10 @@ pub struct StoreItem {
     /// The stored value.
     pub value: Value,
 
-    /// The creation timestamp (unix seconds), assigned on first write.
+    /// The creation timestamp (unix milliseconds), assigned on first write.
     pub created_at: i64,
 
-    /// The last update timestamp (unix seconds), assigned on every write.
+    /// The last update timestamp (unix milliseconds), assigned on every write.
     /// This is the primary sort key of [`Store::search`].
     pub updated_at: i64,
 }

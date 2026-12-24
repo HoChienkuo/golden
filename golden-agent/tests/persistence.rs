@@ -127,6 +127,48 @@ async fn memory_store_isolates_keys_and_paginates_by_namespace_segment() {
     check_items(&store).await;
 }
 
+/// Writes two keys with different update times and asserts the most recently
+/// updated one sorts first, regardless of key order.
+async fn check_recent_write_first(store: &dyn Store) {
+    let ns = vec!["recent".to_string()];
+    // Write `a` first, then `z`. With equal timestamps `key ASC` would also put
+    // `a` first, so `z` sorting first proves `updated_at` is doing the work.
+    // Sleep a couple milliseconds so the writes cannot land on the same
+    // millisecond.
+    store.put(&ns, "a", json!(1)).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    store.put(&ns, "z", json!(2)).await.unwrap();
+    let items = store.search(&ns, 0, 10).await.unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.key.as_str())
+            .collect::<Vec<_>>(),
+        ["z", "a"],
+        "the last write must sort first"
+    );
+    let updated: Vec<i64> = items.iter().map(|item| item.updated_at).collect();
+    assert!(
+        updated[0] > updated[1],
+        "updated_at must distinguish writes: {updated:?}"
+    );
+}
+
+#[tokio::test]
+async fn memory_store_orders_recent_writes_first() {
+    check_recent_write_first(&InMemoryStore::new()).await;
+}
+
+#[cfg(feature = "persistence-sqlite")]
+#[tokio::test]
+async fn sqlite_orders_recent_writes_first() {
+    let store = golden_agent::SqliteStore::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    check_recent_write_first(&store).await;
+}
+
 #[cfg(feature = "persistence-sqlite")]
 #[tokio::test]
 async fn sqlite_reopens_tool_history_and_store_after_pool_shutdown() {

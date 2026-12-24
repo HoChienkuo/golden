@@ -47,11 +47,14 @@ impl PostgresStore {
     }
 }
 
-/// Returns the current unix time in seconds, or 0 if the clock is before epoch.
+/// Returns the current unix time in milliseconds, or 0 if the clock is before epoch.
+///
+/// Millisecond precision keeps [`Store::search`]'s `updated_at` ordering stable
+/// for writes made within the same second.
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 

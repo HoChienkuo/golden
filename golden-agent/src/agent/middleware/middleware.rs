@@ -80,6 +80,11 @@ pub trait Middleware: Send + Sync {
     }
 
     /// Runs after each model call, before any of its tool calls are executed.
+    ///
+    /// Edits to [`AgentState::messages`] affect this run's later steps, but the
+    /// model output has already been queued for persistence: the checkpointer
+    /// stores the original messages produced by the agent. To persist a rewrite,
+    /// apply it yourself through [`Checkpointer`](crate::Checkpointer).
     async fn after_model(&self, _state: &mut AgentState) -> Result<(), Error> {
         Ok(())
     }
