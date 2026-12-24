@@ -46,13 +46,14 @@ impl sse::Decoder for Decoder {
 
             for tool_call in choice.delta.tool_calls {
                 let partial = self.tool_calls.entry(tool_call.index).or_default();
-                if let Some(id) = tool_call.id {
-                    partial.id = id;
-                }
+                merge_metadata(&mut partial.id, tool_call.id, tool_call.index, "id")?;
                 if let Some(function) = tool_call.function {
-                    if let Some(name) = function.name {
-                        partial.name.push_str(&name);
-                    }
+                    merge_metadata(
+                        &mut partial.name,
+                        function.name,
+                        tool_call.index,
+                        "function.name",
+                    )?;
                     if let Some(arguments) = function.arguments {
                         partial.arguments.push_str(&arguments);
                     }
@@ -61,6 +62,26 @@ impl sse::Decoder for Decoder {
         }
         Ok(false)
     }
+}
+
+/// Unlike arguments, IDs and function names identify the call across deltas.
+fn merge_metadata(
+    current: &mut String,
+    incoming: Option<String>,
+    index: usize,
+    field: &str,
+) -> Result<(), Error> {
+    let Some(value) = incoming.filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    if current.is_empty() {
+        *current = value;
+    } else if *current != value {
+        return Err(Error::Stream(format!(
+            "conflicting {field} for tool call at index {index}"
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -113,6 +134,18 @@ mod tests {
     use crate::llm::sse::SseStream;
     use bytes::Bytes;
     use futures_util::StreamExt;
+    use serde_json::{Value, json};
+
+    fn tool_chunks(
+        deltas: impl IntoIterator<Item = Value>,
+    ) -> impl futures_core::Stream<Item = Result<Bytes, reqwest::Error>> {
+        let chunks = deltas.into_iter().map(|calls| {
+            let data = json!({"choices": [{"delta": {"tool_calls": calls}}]});
+            Ok(Bytes::from(format!("data: {data}\n\n")))
+        });
+        futures_util::stream::iter(chunks.chain([Ok(Bytes::from_static(b"data: [DONE]\n\n"))]))
+    }
+
     /// Feeds `chunks` through [`SseStream`] and joins the emitted text.
     async fn collect_text(chunks: Vec<&'static [u8]>) -> String {
         let stream = futures_util::stream::iter(
@@ -129,6 +162,55 @@ mod tests {
             }
         }
         text
+    }
+
+    #[tokio::test]
+    async fn interleaved_calls_keep_metadata_and_append_only_arguments() {
+        let chunks = tool_chunks([
+            json!([
+                {"index":1,"id":"","function":{"name":"","arguments":"["}},
+                {"index":0,"id":"a","function":{"name":"weather","arguments":"{"}}
+            ]),
+            json!([
+                {"index":0,"id":"a","function":{"name":"weather","arguments":"}"}},
+                {"index":1,"id":"b","function":{"name":"list","arguments":"1"}}
+            ]),
+            json!([
+                {"index":1,"function":{"arguments":"]"}},
+                {"index":0,"id":"","function":{"name":""}}
+            ]),
+        ]);
+        let mut stream = SseStream::new(chunks, Decoder::default());
+        for (id, name, arguments) in [("a", "weather", "{}"), ("b", "list", "[1]")] {
+            let ChatEvent::ToolCall(call) = stream.next().await.unwrap().unwrap() else {
+                panic!("expected a tool call");
+            };
+            assert_eq!(call.id, id);
+            assert_eq!(call.name, name);
+            assert_eq!(call.arguments, arguments);
+        }
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn conflicting_metadata_ends_stream_without_emitting_a_call() {
+        for (field, delta) in [
+            ("id", json!({"index":0,"id":"b"})),
+            (
+                "function.name",
+                json!({"index":0,"function":{"name":"other"}}),
+            ),
+        ] {
+            let chunks = tool_chunks([
+                json!([{"index":0,"id":"a","function":{"name":"weather"}}]),
+                json!([delta]),
+            ]);
+            let mut stream = SseStream::new(chunks, Decoder::default());
+            assert!(
+                matches!(stream.next().await, Some(Err(Error::Stream(message))) if message.contains(field))
+            );
+            assert!(stream.next().await.is_none());
+        }
     }
 
     #[tokio::test]
