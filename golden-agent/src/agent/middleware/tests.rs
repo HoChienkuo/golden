@@ -80,7 +80,7 @@ async fn retry_limits_transient_failures_and_skips_client_errors() {
 }
 
 #[tokio::test]
-async fn streaming_does_not_retry_model_failures() {
+async fn streaming_retries_before_output() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let agent = Agent::builder()
         .model(FailingModel {
@@ -93,9 +93,15 @@ async fn streaming_does_not_retry_model_failures() {
         .build()
         .unwrap();
     let mut stream = agent.stream(Message::user("go"));
-    assert!(matches!(stream.try_next().await,Err(Error::Api{status,..}) if status==503));
+    assert!(
+        matches!(stream.try_next().await.unwrap(), Some(crate::AgentEvent::Text(text)) if text == "ok")
+    );
+    assert!(matches!(
+        stream.try_next().await.unwrap(),
+        Some(crate::AgentEvent::Done)
+    ));
     assert!(stream.try_next().await.unwrap().is_none());
-    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
 
 type HookLog = Arc<Mutex<Vec<(&'static str, &'static str)>>>;
@@ -164,9 +170,52 @@ async fn hooks_unwind_in_reverse_order_on_both_paths() {
                 .unwrap();
         } else {
             agent.invoke(Message::user("go")).await.unwrap();
-            expected.extend([("a", "enter"), ("b", "enter"), ("b", "exit"), ("a", "exit")]);
         }
+        expected.extend([("a", "enter"), ("b", "enter"), ("b", "exit"), ("a", "exit")]);
         expected.extend([("b", "after"), ("a", "after"), ("b", "end"), ("a", "end")]);
         assert_eq!(std::mem::take(&mut *log.lock().unwrap()), expected);
     }
+}
+
+#[tokio::test]
+async fn streaming_forwards_partial_output_without_retrying() {
+    struct PartialModel(Arc<AtomicUsize>, Arc<tokio::sync::Notify>);
+
+    #[async_trait]
+    impl ChatModel for PartialModel {
+        async fn chat(&self, _: &ChatRequest) -> Result<ChatResponse, Error> {
+            unreachable!()
+        }
+        fn chat_stream(&self, _: &ChatRequest) -> ChatStream<'_> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async_stream::stream! {
+                yield Ok(crate::ChatEvent::Text("partial".into()));
+                self.1.notified().await;
+                yield Err(Error::Api {
+                    status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    body: None,
+                    message: "interrupted".into(),
+                });
+            })
+        }
+    }
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let agent = Agent::builder()
+        .model(PartialModel(attempts.clone(), resume.clone()))
+        .request(ChatRequest::new("mock"))
+        .middleware(Retry::new().backoff(Duration::ZERO))
+        .middleware(Trace("inner", Arc::default()))
+        .build()
+        .unwrap();
+    let mut stream = agent.stream(Message::user("go"));
+    let first = tokio::time::timeout(Duration::from_secs(1), stream.try_next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Some(crate::AgentEvent::Text(text)) if text == "partial"));
+    resume.notify_one();
+    assert!(matches!(stream.try_next().await, Err(Error::Api {status, ..}) if status == 503));
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
 }

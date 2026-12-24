@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::error::Error;
-use crate::llm::chat::{ChatModel, ChatRequest, ChatResponse, ToolCall};
+use crate::llm::chat::{ChatRequest, ChatResponse, ToolCall};
 
 use crate::agent::AgentState;
 use crate::agent::tools::ToolSet;
@@ -13,6 +13,12 @@ use crate::agent::tools::ToolSet;
 /// reach the next layer, ending at the chat model.
 #[async_trait]
 pub trait ModelHandler: Send + Sync {
+    /// Whether this call has already forwarded text or reasoning to the stream.
+    /// Retrying after this point can duplicate output.
+    fn has_streamed(&self) -> bool {
+        false
+    }
+
     /// Calls the next layer with the given request.
     async fn handle(&self, request: ChatRequest) -> Result<ChatResponse, Error>;
 }
@@ -53,6 +59,7 @@ pub trait ToolHandler: Send + Sync {
 ///         for _ in 0..3 {
 ///             match next.handle(request.clone()).await {
 ///                 Ok(response) => return Ok(response),
+///                 Err(error) if next.has_streamed() => return Err(error),
 ///                 Err(error) => last = Some(error),
 ///             }
 ///         }
@@ -82,7 +89,10 @@ pub trait Middleware: Send + Sync {
         Ok(())
     }
 
-    /// Wraps each model call.
+    /// Wraps each model call, including streaming calls. During streaming,
+    /// text and reasoning are forwarded before the complete response returns.
+    /// Response edits affect agent state but cannot retract emitted deltas.
+    /// Streamed responses use the requested model name and an empty response ID.
     async fn wrap_model_call(
         &self,
         request: ChatRequest,
@@ -101,18 +111,6 @@ pub trait Middleware: Send + Sync {
     }
 }
 
-/// The terminal model handler: calls the wrapped model.
-struct ModelCall {
-    model: Arc<dyn ChatModel>,
-}
-
-#[async_trait]
-impl ModelHandler for ModelCall {
-    async fn handle(&self, request: ChatRequest) -> Result<ChatResponse, Error> {
-        self.model.chat(&request).await
-    }
-}
-
 /// One layer of the model-call onion.
 struct LayeredModel {
     middleware: Arc<dyn Middleware>,
@@ -121,6 +119,10 @@ struct LayeredModel {
 
 #[async_trait]
 impl ModelHandler for LayeredModel {
+    fn has_streamed(&self) -> bool {
+        self.next.has_streamed()
+    }
+
     async fn handle(&self, request: ChatRequest) -> Result<ChatResponse, Error> {
         self.middleware
             .wrap_model_call(request, self.next.as_ref())
@@ -130,10 +132,9 @@ impl ModelHandler for LayeredModel {
 
 /// Builds the model-call chain, with the first middleware outermost.
 pub fn model_chain(
-    model: Arc<dyn ChatModel>,
+    mut handler: Arc<dyn ModelHandler>,
     middlewares: &[Arc<dyn Middleware>],
 ) -> Arc<dyn ModelHandler> {
-    let mut handler: Arc<dyn ModelHandler> = Arc::new(ModelCall { model });
     for middleware in middlewares.iter().rev() {
         handler = Arc::new(LayeredModel {
             middleware: Arc::clone(middleware),

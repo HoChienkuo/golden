@@ -13,8 +13,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// A middleware that retries failed model calls with exponential backoff.
 ///
 /// Only transient failures are retried: transport errors, HTTP `429`, and `5xx`
-/// responses. It wraps each model call, so it does not apply to
-/// [`Agent::stream`](crate::Agent::stream), which bypasses the model-call chain.
+/// responses. Streaming calls can retry until the first text or reasoning delta.
 ///
 /// ```
 /// use golden_agent::Retry;
@@ -70,7 +69,7 @@ impl Middleware for Retry {
             match next.handle(request.clone()).await {
                 Ok(response) => return Ok(response),
                 Err(error) => {
-                    if retries >= self.max_retries || !is_retryable(&error) {
+                    if next.has_streamed() || retries >= self.max_retries || !is_retryable(&error) {
                         return Err(error);
                     }
                     tokio::time::sleep(backoff_delay(self.backoff, retries)).await;

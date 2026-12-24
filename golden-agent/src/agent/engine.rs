@@ -7,11 +7,16 @@ use super::{
 };
 use crate::checkpointer::CheckpointMessage;
 use crate::llm::chat::{
-    ChatEvent, ChatRequest, Content, ContentPart, FinishReason, Message, Role, ToolCall, Usage,
+    ChatEvent, ChatModel, ChatRequest, ChatResponse, Content, ContentPart, FinishReason, Message,
+    Role, ToolCall, Usage,
 };
 use futures_core::Stream;
 use futures_util::StreamExt;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use tokio::sync::mpsc;
 
 pub(super) enum Mode {
     Invoke,
@@ -81,6 +86,46 @@ impl StreamedResponse {
     }
 }
 
+/// Forwards deltas while the middleware chain awaits the complete response.
+struct ModelCall {
+    model: Arc<dyn ChatModel>,
+    events: Option<mpsc::Sender<AgentEvent>>,
+    emitted: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl middleware::ModelHandler for ModelCall {
+    fn has_streamed(&self) -> bool {
+        self.emitted.load(Ordering::Relaxed)
+    }
+
+    async fn handle(&self, request: ChatRequest) -> Result<ChatResponse, Error> {
+        let Some(events) = &self.events else {
+            return self.model.chat(&request).await;
+        };
+        let mut response = StreamedResponse::default();
+        let mut stream = self.model.chat_stream(&request);
+        while let Some(event) = stream.next().await {
+            if let Some(delta) = response.push(event?)? {
+                events
+                    .send(delta)
+                    .await
+                    .expect("receiver lives for the model call");
+                self.emitted.store(true, Ordering::Relaxed);
+            }
+        }
+        let (message, finish_reason, usage) = response.finish();
+        Ok(ChatResponse {
+            id: String::new(),
+            model: request.model,
+            message,
+            finish_reason,
+            usage,
+            inference_speed: None,
+        })
+    }
+}
+
 impl Agent {
     pub(super) fn run(
         &self,
@@ -94,12 +139,19 @@ impl Agent {
                 middleware.before_agent(&mut state).await?;
             }
 
-            // Only complete model responses go through wrap_model_call.
-            let model = match mode {
-                Mode::Invoke => Some(middleware::model_chain(Arc::clone(&self.model), &self.middlewares)),
-                Mode::Stream => None,
+            let streaming = matches!(mode, Mode::Stream);
+            let (events, mut receiver) = if streaming {
+                let (tx, rx) = mpsc::channel(1);
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
             };
-            let streaming = model.is_none();
+            let terminal = Arc::new(ModelCall {
+                model: self.model.clone(),
+                events,
+                emitted: AtomicBool::new(false),
+            });
+            let model = middleware::model_chain(terminal.clone(), &self.middlewares);
             let mut steps = 0;
             let usage = loop {
                 if steps >= self.config.max_steps {
@@ -109,19 +161,35 @@ impl Agent {
                     middleware.before_model(&mut state).await?;
                 }
                 let (request, policy, tools) = self.build_request(&state, steps);
-                let (message, reason, usage) = if let Some(model) = &model {
-                    let response = model.handle(request).await?;
-                    (response.message, response.finish_reason, response.usage)
-                } else {
-                    let mut response = StreamedResponse::default();
-                    let mut stream = self.model.chat_stream(&request);
-                    while let Some(event) = stream.next().await {
-                        if let Some(delta) = response.push(event?)? {
-                            yield Update::Event(delta);
+                let response = if let Some(receiver) = &mut receiver {
+                    terminal.emitted.store(false, Ordering::Relaxed);
+                    let mut call = model.handle(request);
+                    // Poll both in this task so dropping the stream cancels the call.
+                    let result = loop {
+                        let delta = tokio::select! {
+                            Some(delta) = receiver.recv() => delta,
+                            result = &mut call => break result,
+                        };
+                        yield Update::Event(delta);
+                    };
+                    while let Ok(delta) = receiver.try_recv() {
+                        yield Update::Event(delta);
+                    }
+                    let response = result?;
+                    if !terminal.emitted.load(Ordering::Relaxed) {
+                        // A middleware may supply a cached response without calling the model.
+                        if !response.reasoning().is_empty() {
+                            yield Update::Event(AgentEvent::Reasoning(response.reasoning().to_owned()));
+                        }
+                        if !response.text().is_empty() {
+                            yield Update::Event(AgentEvent::Text(response.text().into_owned()));
                         }
                     }
-                    response.finish()
+                    response
+                } else {
+                    model.handle(request).await?
                 };
+                let (message, reason, usage) = (response.message, response.finish_reason, response.usage);
 
                 let action = policy.resolve(reason.as_ref(), &message.tool_calls);
                 if streaming && action.is_err() {

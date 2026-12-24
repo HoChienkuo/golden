@@ -266,9 +266,8 @@ impl Agent {
 
     /// Streams a run on an existing conversation with the given run context.
     ///
-    /// Node-style middleware hooks and [`Middleware::wrap_tool_call`] run as in
-    /// [`invoke`](Agent::invoke). [`Middleware::wrap_model_call`] is skipped,
-    /// because it operates on a complete response rather than a delta stream.
+    /// Middleware runs as in [`invoke`](Agent::invoke). Text and reasoning
+    /// stream before [`Middleware::wrap_model_call`] sees the final response.
     pub fn stream_messages_with_context(
         &self,
         messages: impl IntoIterator<Item = Message>,
