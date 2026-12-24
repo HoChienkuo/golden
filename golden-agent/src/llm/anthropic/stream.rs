@@ -41,7 +41,7 @@ impl sse::Decoder for Decoder {
         let value: Value =
             serde_json::from_str(data).map_err(|error| Error::Stream(error.to_string()))?;
         match value.get("type").and_then(Value::as_str) {
-            Some("content_block_start") => self.start_block(&value),
+            Some("content_block_start") => self.start_block(&value, pending),
             Some("content_block_delta") => self.push_delta(&value, pending),
             Some("content_block_stop") => self.stop_block(&value, pending),
             Some("message_start") => self.update_usage(value.pointer("/message/usage")),
@@ -88,7 +88,7 @@ impl Decoder {
     }
 
     /// Starts accumulating an ordered response content block.
-    fn start_block(&mut self, value: &Value) {
+    fn start_block(&mut self, value: &Value, pending: &mut VecDeque<ChatEvent>) {
         let Some(block) = value.get("content_block") else {
             return;
         };
@@ -135,6 +135,15 @@ impl Decoder {
             }),
             _ => return,
         };
+        match &partial {
+            PartialContentBlock::Text(text) if !text.is_empty() => {
+                pending.push_back(ChatEvent::Text(text.clone()));
+            }
+            PartialContentBlock::Reasoning { text, .. } if !text.is_empty() => {
+                pending.push_back(ChatEvent::Reasoning(text.clone()));
+            }
+            _ => {}
+        }
         self.blocks.insert(index, partial);
     }
 
@@ -222,6 +231,55 @@ mod tests {
     use crate::llm::sse::SseStream;
     use bytes::Bytes;
     use futures_util::StreamExt;
+
+    #[test]
+    fn initial_content_streams_immediately_and_appears_once_in_completed_blocks() {
+        use crate::llm::sse::Decoder as _;
+        use serde_json::json;
+
+        for kind in ["text", "thinking"] {
+            let event = |text: &str| match kind {
+                "text" => ChatEvent::Text(text.into()),
+                _ => ChatEvent::Reasoning(text.into()),
+            };
+            for (initial, delta) in [("你", "好"), ("你好", ""), ("", "你好")] {
+                let mut decoder = Decoder::default();
+                let mut pending = VecDeque::new();
+                let start = json!({
+                    "type": "content_block_start", "index": 0,
+                    "content_block": {"type": kind, (kind): initial}
+                });
+                decoder.decode(&start.to_string(), &mut pending).unwrap();
+                assert_eq!(
+                    pending.pop_front(),
+                    (!initial.is_empty()).then(|| event(initial))
+                );
+                if !delta.is_empty() {
+                    let update = json!({
+                        "type": "content_block_delta", "index": 0,
+                        "delta": {"type": format!("{kind}_delta"), (kind): delta}
+                    });
+                    decoder.decode(&update.to_string(), &mut pending).unwrap();
+                    assert_eq!(pending.pop_front(), Some(event(delta)));
+                }
+                decoder
+                    .decode(r#"{"type":"content_block_stop","index":0}"#, &mut pending)
+                    .unwrap();
+                let part = match kind {
+                    "text" => ContentPart::Text {
+                        text: "你好".into(),
+                    },
+                    _ => ContentPart::Reasoning {
+                        text: "你好".into(),
+                        signature: None,
+                    },
+                };
+                assert_eq!(pending.pop_front(), Some(ChatEvent::ContentPart(part)));
+                assert!(pending.is_empty());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn multibyte_character_split_across_chunks_is_not_mangled() {
         let inner = futures_util::stream::iter([
