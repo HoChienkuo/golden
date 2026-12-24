@@ -4,7 +4,8 @@
 //! Types only — no I/O. Transports and the client/server loops build on these.
 //!
 //! - [`jsonrpc`] is the envelope, kept untyped so unknown methods still decode.
-//! - [`types`] holds the common shapes and the tool bridge.
+//! - [`types`] holds the common shapes, the tool bridge, resources, prompts
+//!   and completions.
 //! - [`legacy`] covers the `initialize` lifecycle of protocol version
 //!   `2025-06-18`, which stateless peers no longer use.
 //! - [`notifications`], [`subscriptions`] and [`mrtr`] cover the out-of-band and
@@ -15,6 +16,7 @@
 //!   enabled.
 
 mod capabilities;
+mod completions;
 mod content;
 mod discovery;
 #[cfg(any(feature = "http-client", feature = "http-server"))]
@@ -28,6 +30,8 @@ mod metadata;
 pub mod mrtr;
 pub mod notifications;
 mod pagination;
+mod prompts;
+mod resources;
 mod result;
 pub mod subscriptions;
 mod tools;

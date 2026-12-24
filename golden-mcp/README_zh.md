@@ -213,14 +213,19 @@ HTTP 上的方言支持是不对称的：本 crate 的 HTTP **服务端**只提�
 与 body 比对，不一致时回 `400` 与 `-32020 HeaderMismatch`；整数按数值比较。客户端收到
 mismatch 后会重读 schema 并重试一次。stdio 完全忽略这些注解。
 
+Resources、prompts 与 completions 两端都已实现：`resources/list`、
+`resources/templates/list`、`resources/read`、`prompts/list`、`prompts/get` 与
+`completion/complete`。服务端用 `Server::with_resources`、`Server::with_prompts`、
+`Server::with_completions` 安装提供者；客户端用 `Client::resources`、
+`Client::prompts`、`Client::complete` 发起请求，`RemoteResource` 还把资源包成
+内核 `Tool` 供 agent 读取。只有安装了对应提供者时，`server/discover` 才会通告该能力。
+
 尚未实现：
 
 - [ ] 服务端产出 `input_required`：内核工具契约是一次性的
       （`call(args) -> Result<String, ToolError>`），工具无法在执行中途暂停去索取输入。
       目前只有该流程的客户端一侧。
-- [ ] Resources、prompts 与 completions
 
-订阅与变更通知已实现（`subscriptions/listen`、`notifications/tools/list_changed`）。
 Roots、sampling 与 logging 已被规范弃用（SEP-2577），有意不实现。
 
 ## 许可证

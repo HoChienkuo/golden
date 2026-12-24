@@ -41,7 +41,21 @@ impl Server {
             METHOD_DISCOVER => self.discover(&request),
             METHOD_LIST_TOOLS => self.list_tools(&request),
             METHOD_CALL_TOOL => self.call_tool(&request, reporter).await,
-            other => Response::error(request.id.clone(), RpcError::method_not_found(other)),
+            _ => {
+                if let Some(response) = self.handle_resource(&request).await {
+                    return response;
+                }
+                if let Some(response) = self.handle_prompt(&request).await {
+                    return response;
+                }
+                if let Some(response) = self.handle_completion(&request).await {
+                    return response;
+                }
+                Response::error(
+                    request.id.clone(),
+                    RpcError::method_not_found(&request.method),
+                )
+            }
         }
     }
 
@@ -57,7 +71,11 @@ impl Server {
         }
         let capabilities = ServerCapabilities {
             tools: Some(ToolsCapability { list_changed: None }),
-            ..ServerCapabilities::default()
+            ..self
+                .catalogs
+                .as_ref()
+                .map(|c| c.capabilities())
+                .unwrap_or_default()
         };
         let mut result = DiscoverResult::new(
             vec![PROTOCOL_VERSION.to_owned()],
@@ -201,7 +219,7 @@ impl Server {
     }
 
     /// The result `_meta` identifying this server.
-    fn result_meta(&self) -> ResultMeta {
+    pub(crate) fn result_meta(&self) -> ResultMeta {
         ResultMeta {
             server_info: Some(self.info.clone()),
             extra: Map::new(),
@@ -215,7 +233,7 @@ impl Server {
 /// MCP requires `params` even when empty, and `_meta` within it carries the
 /// required version and capabilities; a missing required field therefore fails
 /// deserialization here rather than being silently defaulted.
-fn parse_params<P: DeserializeOwned>(request: &Request) -> Result<P, RpcError> {
+pub(crate) fn parse_params<P: DeserializeOwned>(request: &Request) -> Result<P, RpcError> {
     let params = request
         .params
         .as_ref()
@@ -225,7 +243,7 @@ fn parse_params<P: DeserializeOwned>(request: &Request) -> Result<P, RpcError> {
 }
 
 /// Rejects a protocol version this server does not speak, listing what it does.
-fn check_version(meta: &RequestMeta) -> Result<(), RpcError> {
+pub(crate) fn check_version(meta: &RequestMeta) -> Result<(), RpcError> {
     if meta.protocol_version != PROTOCOL_VERSION {
         return Err(RpcError::unsupported_version(
             meta.protocol_version.clone(),

@@ -654,3 +654,114 @@ async fn a_subscription_is_refused_in_the_legacy_revision() {
     drop(client);
     handle.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn resources_prompts_and_completion_round_trip_over_stdio() {
+    use crate::protocol::types::{
+        ArgumentInfo, CompleteParams, CompletionInfo, Prompt, PromptArgument, PromptMessage,
+        Reference, Resource, ResourceContents, ResourceTemplate, Role,
+    };
+    use crate::server::resources::{CompletionProvider, PromptProvider, ResourceProvider};
+    use serde_json::Map;
+
+    struct Docs;
+    #[async_trait]
+    impl ResourceProvider for Docs {
+        fn resources(&self) -> Vec<Resource> {
+            vec![Resource::new("file:///readme.md", "readme")]
+        }
+        fn resource_templates(&self) -> Vec<ResourceTemplate> {
+            vec![ResourceTemplate::new("file:///{name}", "file")]
+        }
+        async fn read(&self, uri: &str) -> Option<Vec<ResourceContents>> {
+            (uri == "file:///readme.md").then(|| vec![ResourceContents::text(uri, "# docs")])
+        }
+    }
+
+    struct Greet;
+    #[async_trait]
+    impl PromptProvider for Greet {
+        fn prompts(&self) -> Vec<Prompt> {
+            let mut prompt = Prompt::new("greet");
+            prompt.arguments = Some(vec![PromptArgument::new("name")]);
+            vec![prompt]
+        }
+        async fn get_prompt(
+            &self,
+            name: &str,
+            arguments: &Map<String, Value>,
+        ) -> Option<Vec<PromptMessage>> {
+            (name == "greet").then(|| {
+                vec![PromptMessage::text(
+                    Role::User,
+                    format!(
+                        "hello {}",
+                        arguments
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("world")
+                    ),
+                )]
+            })
+        }
+    }
+
+    struct Names;
+    #[async_trait]
+    impl CompletionProvider for Names {
+        async fn complete(&self, params: &CompleteParams) -> CompletionInfo {
+            CompletionInfo::new(vec![params.argument.value.clone()])
+        }
+    }
+
+    let server = Server::new(vec![])
+        .unwrap()
+        .with_resources(Arc::new(Docs))
+        .with_prompts(Arc::new(Greet))
+        .with_completions(Arc::new(Names));
+    let (client, handle) = connected(server);
+
+    let resources = client.resources().await.unwrap();
+    assert_eq!(resources[0].uri, "file:///readme.md");
+    assert_eq!(
+        client
+            .read_resource("file:///readme.md")
+            .await
+            .unwrap()
+            .fields
+            .contents[0],
+        ResourceContents::text("file:///readme.md", "# docs"),
+    );
+    assert_eq!(
+        client.resource_templates().await.unwrap()[0].uri_template,
+        "file:///{name}"
+    );
+
+    let prompts = client.prompts().await.unwrap();
+    assert_eq!(prompts[0].name, "greet");
+    let mut args = serde_json::Map::new();
+    args.insert("name".to_owned(), json!("Ada"));
+    let prompt = client.get_prompt("greet", args).await.unwrap();
+    assert_eq!(
+        prompt.fields.messages[0].content.as_text(),
+        Some("hello Ada")
+    );
+
+    let completion = client
+        .complete(CompleteParams::new(
+            Reference::prompt("greet"),
+            ArgumentInfo::new("name", "Ad"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(completion.values, vec!["Ad"]);
+
+    // A resource can be wrapped as a kernel tool for an agent.
+    let tool = crate::client::RemoteResource::new(Arc::clone(&client), &resources[0]);
+    assert_eq!(tool.uri(), "file:///readme.md");
+    // Dropping the tool handle matters: it holds an `Arc<Client>`.
+    drop(tool);
+
+    drop(client);
+    handle.await.unwrap().unwrap();
+}

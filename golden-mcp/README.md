@@ -237,16 +237,23 @@ validates every designated header against the body and answers `400` with
 client that receives a mismatch re-reads the schemas and retries once. Stdio
 ignores the annotations entirely.
 
+Resources, prompts and completions are implemented on both ends:
+`resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`,
+`prompts/get` and `completion/complete`. On the server, install providers with
+`Server::with_resources`, `Server::with_prompts` and `Server::with_completions`;
+on the client, `Client::resources`, `Client::prompts` and `Client::complete`
+issue the requests, and `RemoteResource` wraps a resource as a kernel `Tool` so
+an agent can read it. Each capability is advertised in `server/discover` only
+when its provider is installed.
+
 Not yet implemented:
 
 - [ ] Server-side production of `input_required`: the kernel tool contract is
       one-shot (`call(args) -> Result<String, ToolError>`), so a tool cannot pause
       mid-execution to ask for input. Only the client half of the flow exists.
-- [ ] Resources, prompts, and completions
 
-Subscriptions and change notifications are implemented (`subscriptions/listen`,
-`notifications/tools/list_changed`). Roots, sampling, and logging are deprecated
-by the specification (SEP-2577) and are intentionally not implemented.
+Roots, sampling, and logging are deprecated by the specification (SEP-2577) and
+are intentionally not implemented.
 
 ## License
 

@@ -35,6 +35,13 @@
 //! which returns a [`Subscription`](crate::client::Subscription) yielding the
 //! notifications the server pushes on a `subscriptions/listen` stream.
 //!
+//! Resources, prompts and completions are reached through
+//! [`Client::resources`](crate::client::Client::resources),
+//! [`Client::prompts`](crate::client::Client::prompts) and
+//! [`Client::complete`](crate::client::Client::complete). A resource can be
+//! wrapped as a kernel tool with [`RemoteResource`](crate::client::RemoteResource),
+//! so an agent reads it like any other tool.
+//!
 //! ```ignore
 //! use golden_mcp::client::StdioClient;
 //!
@@ -57,6 +64,7 @@ mod negotiation;
 mod progress;
 mod remote_tool;
 mod request;
+mod resources;
 pub mod subscription;
 #[cfg(test)]
 mod tests;
@@ -67,6 +75,7 @@ pub use elicitation::ElicitationHandler;
 pub use negotiation::Mode;
 pub use progress::ProgressHandler;
 pub use remote_tool::RemoteTool;
+pub use resources::RemoteResource;
 pub use subscription::{Subscription, SubscriptionEvent};
 
 use crate::protocol::types::{DiscoverResult, Implementation, Tool as WireTool};

@@ -8,9 +8,13 @@
 //!
 //! The tool surface is implemented here: `server/discover`, `tools/list` and
 //! `tools/call`, plus the `subscriptions/listen` stream a transport drives from
-//! [`Server::listen`](crate::server::Server). The multi round-trip
-//! `input_required` flow is not produced yet; unknown methods are reported as
-//! not found.
+//! [`Server::listen`](crate::server::Server). Resources, prompts and completions
+//! are offered through the [`resources`](crate::server::resources) providers,
+//! installed with [`Server::with_resources`](crate::server::Server::with_resources),
+//! [`Server::with_prompts`](crate::server::Server::with_prompts) and
+//! [`Server::with_completions`](crate::server::Server::with_completions); a server
+//! without a provider advertises no such capability and answers the method as
+//! not found. The multi round-trip `input_required` flow is not produced yet.
 //!
 //! A server announces that its tool list changed with
 //! [`Server::notify_list_changed`](crate::server::Server::notify_list_changed),
@@ -35,6 +39,7 @@
 mod handler;
 pub(crate) mod legacy;
 mod progress;
+pub mod resources;
 pub(crate) mod subscription;
 
 #[cfg(feature = "http-server")]
@@ -75,6 +80,8 @@ pub struct Server {
     cache: CacheHint,
     /// Signals that the tool list changed; each open subscription listens for it.
     changes: broadcast::Sender<()>,
+    /// Optional resource, prompt and completion providers.
+    catalogs: Option<resources::Catalogs>,
 }
 
 impl Server {
@@ -97,6 +104,7 @@ impl Server {
             page_size: DEFAULT_PAGE_SIZE,
             cache: CacheHint::no_cache(),
             changes: broadcast::channel(CHANGE_BUFFER).0,
+            catalogs: None,
         })
     }
 
