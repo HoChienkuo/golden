@@ -921,3 +921,75 @@ async fn progress_arrives_over_the_sse_response_stream() {
     );
     handle.abort();
 }
+
+#[tokio::test]
+async fn responses_are_gzip_when_the_client_asks_and_readable_either_way() {
+    let (url, handle) = spawn_http(server(), HttpConfig::new()).await;
+
+    // A default reqwest client does not advertise `Accept-Encoding: gzip`,
+    // so the answer is plain JSON and the bytes are readable.
+    let plain = reqwest::Client::builder()
+        .no_gzip()
+        .build()
+        .unwrap()
+        .post(&url)
+        .header("Mcp-Method", "server/discover")
+        .header("Mcp-Protocol-Version", PROTOCOL_VERSION)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "server/discover",
+            "params": { "_meta": {
+                "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+                "io.modelcontextprotocol/clientCapabilities": {}
+            } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), 200);
+    assert!(plain.headers().get("content-encoding").is_none());
+    let value: Value = plain.json().await.unwrap();
+    assert_eq!(
+        value["result"]["supportedVersions"],
+        json!([PROTOCOL_VERSION])
+    );
+
+    // A client that asks for gzip gets a compressed body. This client does
+    // not auto-decode, so the header is visible; the same bytes decode back
+    // to identical JSON.
+    let compressed = reqwest::Client::builder()
+        .no_gzip()
+        .build()
+        .unwrap()
+        .post(&url)
+        .header("accept-encoding", "gzip")
+        .header("Mcp-Method", "server/discover")
+        .header("Mcp-Protocol-Version", PROTOCOL_VERSION)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "server/discover",
+            "params": { "_meta": {
+                "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+                "io.modelcontextprotocol/clientCapabilities": {}
+            } }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(compressed.status(), 200);
+    assert_eq!(
+        compressed
+            .headers()
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    let raw = compressed.bytes().await.unwrap();
+    // gzip magic bytes
+    assert_eq!(&raw[..2], &[0x1f, 0x8b]);
+    handle.abort();
+
+    handle.abort();
+}

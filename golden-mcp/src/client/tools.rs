@@ -53,6 +53,19 @@ impl Drop for TokenGuard<'_> {
 }
 
 impl Client {
+    /// Probes the server with `ping` and waits for its empty answer.
+    ///
+    /// The liveness check belongs to the legacy revision and is answered at any
+    /// point of a legacy session, before `initialize` too. A stateless server
+    /// has no such method, so there it surfaces as
+    /// [`Error::Protocol`] with `METHOD_NOT_FOUND` rather than being silently
+    /// accepted.
+    pub async fn ping(&self) -> Result<(), Error> {
+        let method = crate::protocol::legacy::METHOD_PING;
+        self.send_request(method, Map::new()).await?;
+        Ok(())
+    }
+
     /// Lists every tool, following `nextCursor` across pages.
     ///
     /// Listings are limited to 1,024 pages and 65,536 advertised tools.

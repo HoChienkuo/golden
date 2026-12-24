@@ -184,10 +184,12 @@ golden-mcp = { version = "0.1", default-features = false, features = ["client"] 
 或通过 `StdioClient::spawn_with` 设置。stdio 服务端在应答 `initialize` 时协商降级到
 `2025-06-18`，会话状态保存在 `serve` 中，因此同一套工具逻辑同时服务两个修订版。
 
-HTTP 上的方言支持是不对称的：本 crate 的 HTTP **服务端**只讲 `2026-07-28`（无状态修订版
-没有握手），而 HTTP **客户端**仍能向下协商到第三方的 `2025-06-18` HTTP 服务器。因此把
-`Mode::Legacy` 客户端指向本 crate 的 HTTP 服务端会收到 `400 unsupported_version`；
-服务端的旧版互操作仅限 stdio。
+HTTP 上的方言支持是不对称的：本 crate 的 HTTP **服务端**只提供 `2026-07-28` 的无状态请求面，
+但仍会应答旧版的 `initialize` 与 `ping` 握手，因此 `2025-06-18` 客户端可以协商降级后再使用无状态
+工具请求；HTTP **客户端**同样能向下协商到第三方的 `2025-06-18` HTTP 服务器。
+
+两端都提供 `ping` 存活探针：`Client::ping` 发送一个，服务端在会话的任何时点都会以空结果应答
+（包括 `initialize` 之前），正如该修订版所允许的。
 
 客户端已实现多轮 `input_required` 流程：用 `Client::with_elicitation` 安装
 `ElicitationHandler` 后，若某次调用返回 `resultType: "input_required"`，客户端会应答并

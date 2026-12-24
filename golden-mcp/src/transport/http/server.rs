@@ -12,10 +12,11 @@
 //! (axum does that automatically for a POST-only route) and ignores any
 //! `Mcp-Session-Id` or `Last-Event-ID` a legacy client sends.
 //!
-//! This endpoint speaks only `2026-07-28` and does not answer the legacy
-//! `initialize` handshake, so server-side `2025-06-18` interoperability is
-//! stdio-only. The HTTP client can still negotiate down to a third-party legacy
-//! HTTP server.
+//! This endpoint speaks only `2026-07-28` for every method that requires
+//! `_meta`, and does not keep per-connection state. It does still answer the
+//! legacy `initialize` handshake and `ping`, so a `2025-06-18` client can
+//! negotiate down and then use the same stateless tool requests it always
+//! sends. Other methods of the older revisions remain stdio-only.
 //!
 //! SSE is produced by [`axum::response::Sse`], not hand-written framing.
 //!
@@ -39,7 +40,8 @@ use crate::protocol::jsonrpc::{
     HEADER_MISMATCH, METHOD_NOT_FOUND, Message, Outcome, PARSE_ERROR, Response, RpcError,
     UNSUPPORTED_PROTOCOL_VERSION,
 };
-use crate::server::Server;
+use crate::protocol::legacy::{METHOD_INITIALIZE, METHOD_PING};
+use crate::server::{Server, legacy};
 use crate::transport::progress::progress_token;
 use axum::Router;
 use axum::body::Bytes;
@@ -52,6 +54,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sse::{reported_sse, sse_response};
 use std::sync::Arc;
+use tower_http::compression::CompressionLayer;
 
 /// The endpoint path a Streamable HTTP server exposes unless configured otherwise.
 const DEFAULT_PATH: &str = "/mcp";
@@ -143,6 +146,37 @@ pub fn router_with(server: Arc<Server>, config: HttpConfig) -> Router {
     Router::new()
         .route(&path, post(handle_post))
         .with_state(state)
+        // gzip is negotiated by `Accept-Encoding`; clients that cannot decode
+        // (or do not ask) receive plain JSON. Every response is eligible, so a
+        // small listing is still compressed when the client asked for it.
+        .layer(CompressionLayer::new().compress_when(Always))
+}
+
+/// Compresses every JSON response when the client's `Accept-Encoding` allows it.
+///
+/// The default `tower_http` predicate skips responses under 32 bytes, which
+/// would silently disable compression for most of this endpoint's results. An
+/// SSE response is excluded: compressing a stream would defeat the streaming
+/// and break the `x-accel-buffering` contract.
+#[derive(Clone, Copy)]
+struct Always;
+
+impl tower_http::compression::predicate::Predicate for Always {
+    fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
+    where
+        B: axum::body::HttpBody,
+    {
+        !is_sse(response)
+    }
+}
+
+/// Whether a response is an event stream, which must not be compressed.
+fn is_sse<B>(response: &axum::http::Response<B>) -> bool {
+    response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with(crate::protocol::http::CONTENT_TYPE_SSE))
 }
 
 /// Answers one POST: origin check, decode, header validation, dispatch.
@@ -180,6 +214,19 @@ async fn handle_post(
             return json_response(StatusCode::BAD_REQUEST, &Response::error(id, error));
         }
     };
+
+    // The handshake methods belong to the legacy revision, which carries no
+    // per-request `_meta` and therefore never passes `validate_headers`. They
+    // are answered before validation so a legacy client's `initialize` or
+    // `ping` is not rejected for missing stateless metadata.
+    if request.method == METHOD_INITIALIZE {
+        let response = legacy::handle_initialize_stateless(&state.server, request);
+        return json_response(StatusCode::OK, &response);
+    }
+    if request.method == METHOD_PING {
+        let response = crate::server::legacy::ping_response(request.id);
+        return json_response(StatusCode::OK, &response);
+    }
 
     if let Err(error) = validate_headers(&headers, &request, &state.server) {
         return json_response(StatusCode::BAD_REQUEST, &Response::error(request.id, error));

@@ -542,3 +542,25 @@ async fn no_handler_means_no_progress_is_reported() {
     drop(client);
     handle.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn ping_is_answered_at_any_point_of_a_legacy_session() {
+    let server = Server::new(vec![Arc::new(Echo) as Arc<dyn Tool>]).unwrap();
+    let (client, handle) = connected_mode(server, Mode::Legacy);
+    // The handshake is not forced by this call: `ping` is legal before
+    // `initialize`, so the probe reaches the server untouched.
+    client.ping().await.unwrap();
+    drop(client);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn ping_is_answered_on_a_stateless_connection_too() {
+    // `serve` answers `ping` in every session state, so a legacy probe is
+    // harmless even when the connection already speaks the stateless revision.
+    let server = Server::new(vec![]).unwrap();
+    let (client, handle) = connected_mode(server, Mode::Stateless);
+    client.ping().await.unwrap();
+    drop(client);
+    handle.await.unwrap().unwrap();
+}

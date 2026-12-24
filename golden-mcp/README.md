@@ -196,12 +196,15 @@ it through `StdioClient::spawn_with`. The stdio server answers `initialize` by
 negotiating down to `2025-06-18` and keeps session state in `serve`, so the same
 tool logic serves both revisions.
 
-Over HTTP the dialect split is asymmetric: this crate's HTTP **server** speaks
-only `2026-07-28` (the stateless revision has no handshake), while the HTTP
-**client** still negotiates down to a third-party `2025-06-18` HTTP server. A
-`Mode::Legacy` client pointed at this crate's HTTP server therefore receives
-`400 unsupported_version`; legacy interoperability on the server side is
-stdio-only.
+Over HTTP the dialect split is asymmetric: this crate's HTTP **server** answers
+only the stateless `2026-07-28` request surface, but still answers the legacy
+`initialize` and `ping` handshake so a `2025-06-18` client can negotiate down
+and then use its stateless tool requests. The HTTP **client** likewise
+negotiates down to a third-party `2025-06-18` HTTP server.
+
+Both ends also have a `ping` liveness probe: `Client::ping` sends one, and the
+server answers with an empty result at any point of a session, before
+`initialize` too, as that revision allows.
 
 The client fulfills the multi round-trip `input_required` flow: install an
 `ElicitationHandler` with `Client::with_elicitation`, and a call that answers

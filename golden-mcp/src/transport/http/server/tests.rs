@@ -610,6 +610,48 @@ fn the_accept_constant_lists_both_shapes() {
     assert!(ACCEPT_BOTH.contains(CONTENT_TYPE_SSE));
 }
 
+#[tokio::test]
+async fn ping_is_answered_without_stateless_metadata() {
+    // `ping` carries no `params._meta`, so it is handled before header
+    // validation and answered with an empty result.
+    let mut h = HeaderMap::new();
+    h.insert(HEADER_METHOD, "ping".parse().unwrap());
+    let body = Bytes::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+    let response = handle_post(State(state()), h, body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body_json(response).await;
+    assert_eq!(value["result"], json!({}));
+}
+
+#[tokio::test]
+async fn a_legacy_initialize_is_answered_on_the_stateless_endpoint() {
+    // A 2025-06-18 client may negotiate against the HTTP endpoint: the answer
+    // is the legacy version and the handshake carries none of the stateless
+    // keys (`resultType`, `_meta`).
+    let mut h = HeaderMap::new();
+    h.insert(HEADER_METHOD, "initialize".parse().unwrap());
+    let body = Bytes::from(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "old-host", "version": "0" }
+            }
+        })
+        .to_string(),
+    );
+    let response = handle_post(State(state()), h, body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let value = body_json(response).await;
+    assert_eq!(value["result"]["protocolVersion"], "2025-06-18");
+    assert!(value["result"].get("resultType").is_none());
+    assert!(value["result"].get("_meta").is_none());
+    assert!(value["result"]["capabilities"]["tools"].is_object());
+}
+
 #[test]
 fn status_mapping_follows_the_specification() {
     let id = Id::Number(1);

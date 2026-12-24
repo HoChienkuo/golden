@@ -12,7 +12,7 @@
 //! and unknown keys in a peer's payload are ignored rather than rejected.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Map;
+use serde_json::{Map, Value};
 
 use super::jsonrpc::{Notification, Version};
 use super::types::{ClientCapabilities, Implementation, ServerCapabilities};
@@ -83,6 +83,21 @@ impl InitializeResult {
     }
 }
 
+/// The version to answer `initialize` with, given the client's offer.
+///
+/// A peer asking for [`PROTOCOL_VERSION`](super::PROTOCOL_VERSION) gets it
+/// natively, so the connection keeps the stateless dialect. Any other offer is
+/// answered with [`LEGACY_PROTOCOL_VERSION`], as the specification asks a
+/// server to reply with a version it does support; a client that cannot speak
+/// it should disconnect.
+pub fn negotiate_version(requested: &str) -> &'static str {
+    if requested == super::PROTOCOL_VERSION {
+        super::PROTOCOL_VERSION
+    } else {
+        LEGACY_PROTOCOL_VERSION
+    }
+}
+
 /// The `notifications/initialized` confirmation, which carries no parameters.
 pub fn initialized_notification() -> Notification {
     Notification {
@@ -93,8 +108,22 @@ pub fn initialized_notification() -> Notification {
 }
 
 /// An empty result object, the answer to `ping`.
-pub fn empty_result() -> Map<String, serde_json::Value> {
+pub fn empty_result() -> Map<String, Value> {
     Map::new()
+}
+
+/// Picks the `initialize` result fields a legacy peer expects.
+///
+/// Mirror image of [`legacy_result`]: a result shaped for the stateless
+/// revision drops back to the bare legacy object.
+pub fn legacy_initialize_result(value: Value) -> Value {
+    let mut object = match value {
+        Value::Object(object) => object,
+        other => return other,
+    };
+    object.remove("resultType");
+    object.remove("_meta");
+    Value::Object(object)
 }
 
 #[cfg(test)]
@@ -165,5 +194,37 @@ mod tests {
     #[test]
     fn ping_answers_with_an_empty_object() {
         assert!(empty_result().is_empty());
+    }
+
+    #[test]
+    fn negotiate_version_keeps_the_native_revision_and_counters_the_rest() {
+        assert_eq!(
+            negotiate_version(super::super::types::PROTOCOL_VERSION),
+            super::super::types::PROTOCOL_VERSION
+        );
+        assert_eq!(negotiate_version("2025-11-25"), LEGACY_PROTOCOL_VERSION);
+        assert_eq!(
+            negotiate_version(LEGACY_PROTOCOL_VERSION),
+            LEGACY_PROTOCOL_VERSION
+        );
+    }
+
+    #[test]
+    fn legacy_initialize_result_drops_the_stateless_only_keys() {
+        let wire = json!({
+            "resultType": "complete",
+            "protocolVersion": LEGACY_PROTOCOL_VERSION,
+            "capabilities": {},
+            "serverInfo": { "name": "s", "version": "1" },
+            "_meta": { "io.modelcontextprotocol/serverInfo": { "name": "s" } }
+        });
+        assert_eq!(
+            legacy_initialize_result(wire),
+            json!({
+                "protocolVersion": LEGACY_PROTOCOL_VERSION,
+                "capabilities": {},
+                "serverInfo": { "name": "s", "version": "1" }
+            })
+        );
     }
 }

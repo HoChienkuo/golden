@@ -14,7 +14,7 @@ server = []
 all = ["client", "server", "http"]
 # Streamable HTTP is opt-in: stdio-only users should not pay for axum/reqwest.
 http-client = ["client", "dep:reqwest", "dep:eventsource-stream", "dep:bytes", "dep:base64"]
-http-server = ["server", "dep:axum", "dep:base64"]
+http-server = ["server", "dep:axum", "dep:base64", "dep:tower-http"]
 http = ["http-client", "http-server"]
 
 [dependencies]
@@ -26,7 +26,8 @@ async-trait.workspace = true
 futures-util.workspace = true
 tokio = { workspace = true, features = ["io-util", "io-std", "rt", "sync", "time", "process"] }
 axum = { workspace = true, optional = true }
-reqwest = { workspace = true, optional = true }
+tower-http = { version = "0.6", optional = true, features = ["compression-gzip"] }
+reqwest = { workspace = true, optional = true, features = ["gzip"] }
 eventsource-stream = { version = "0.2", optional = true }
 base64 = { version = "0.22", optional = true }
 bytes = { workspace = true, optional = true }

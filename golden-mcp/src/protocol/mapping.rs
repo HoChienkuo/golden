@@ -12,7 +12,9 @@ use crate::tool::{ToolAnnotations as Policy, ToolError, ToolSpec};
 /// Builds the MCP advertisement of a neutral tool spec.
 ///
 /// [`return_direct`](ToolSpec::return_direct) is deliberately dropped: it drives
-/// the local agent loop and has no meaning to a remote host.
+/// the local agent loop and has no meaning to a remote host. The kernel's
+/// [`ToolSpec`] has no display title or output schema, so those advertisement
+/// fields stay `None` rather than being invented from the description.
 pub fn tool_from_spec(spec: &ToolSpec) -> Tool {
     Tool {
         name: spec.name.to_string(),
@@ -28,7 +30,8 @@ pub fn tool_from_spec(spec: &ToolSpec) -> Tool {
 /// Rebuilds a neutral spec from an MCP advertisement.
 ///
 /// `return_direct` is always `false`: whether a result ends the run is the
-/// application's decision, never a remote server's.
+/// application's decision, never a remote server's. The advertisement's `title`
+/// and `output_schema` have no field to land in, so they are left out.
 pub fn spec_from_tool(tool: &Tool) -> ToolSpec {
     ToolSpec::new(
         tool.name.clone(),

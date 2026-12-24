@@ -17,8 +17,8 @@ use super::Server;
 use super::handler::respond;
 use crate::protocol::jsonrpc::{Request, Response, RpcError};
 use crate::protocol::legacy::{
-    InitializeParams, InitializeResult, LEGACY_PROTOCOL_VERSION, METHOD_INITIALIZE, METHOD_PING,
-    empty_result,
+    InitializeParams, InitializeResult, METHOD_INITIALIZE, METHOD_PING, empty_result,
+    legacy_initialize_result, negotiate_version,
 };
 use crate::protocol::types::{
     META_PROTOCOL_VERSION, METHOD_CALL_TOOL, METHOD_LIST_TOOLS, PROTOCOL_VERSION,
@@ -86,7 +86,12 @@ pub(crate) fn handle_initialize(server: &Server, request: Request) -> (Response,
         }
     };
 
-    let (version, session) = negotiate(&params.protocol_version);
+    let version = negotiate_version(&params.protocol_version);
+    let session = if version == PROTOCOL_VERSION {
+        Session::Stateless
+    } else {
+        Session::AwaitingInitialized
+    };
     let mut result = InitializeResult::new(
         version,
         ServerCapabilities {
@@ -99,12 +104,39 @@ pub(crate) fn handle_initialize(server: &Server, request: Request) -> (Response,
     (respond(id, result), session)
 }
 
-/// Picks the version to answer with and the session it implies.
-fn negotiate(requested: &str) -> (&'static str, Session) {
-    match requested {
-        PROTOCOL_VERSION => (PROTOCOL_VERSION, Session::Stateless),
-        _ => (LEGACY_PROTOCOL_VERSION, Session::AwaitingInitialized),
-    }
+/// Answers `initialize` on a connection that speaks only the stateless revision.
+///
+/// The HTTP transport has no per-connection state, so it cannot keep the
+/// negotiated dialect for later requests. It can still answer the handshake for
+/// a legacy client that only uses this endpoint: the reply shapes the same as
+/// on stdio, and every following request is stateless-shaped anyway, which a
+/// legacy client sends when it speaks the same wire dialect.
+///
+/// A request offering [`PROTOCOL_VERSION`] is answered natively; any other
+/// offer is countered with the legacy version, exactly as `serve` does.
+pub(crate) fn handle_initialize_stateless(server: &Server, request: Request) -> Response {
+    let id = request.id.clone();
+    let params: InitializeParams = match request.params {
+        Some(map) => match serde_json::from_value(Value::Object(map)) {
+            Ok(params) => params,
+            Err(error) => return Response::error(id, RpcError::invalid_params(error.to_string())),
+        },
+        None => return Response::error(id, RpcError::invalid_params("missing params")),
+    };
+    let version = negotiate_version(&params.protocol_version);
+    let mut result = InitializeResult::new(
+        version,
+        ServerCapabilities {
+            tools: Some(ToolsCapability { list_changed: None }),
+            ..ServerCapabilities::default()
+        },
+        server.info().clone(),
+    );
+    result.instructions = server.instructions().map(str::to_owned);
+    let shaped = serde_json::to_value(result)
+        .map(legacy_initialize_result)
+        .unwrap_or(Value::Null);
+    Response::result(id, shaped)
 }
 
 /// Handles a request on an established legacy session.
@@ -209,6 +241,7 @@ mod tests {
     use super::*;
     use crate::async_trait;
     use crate::protocol::jsonrpc::{Id, Outcome};
+    use crate::protocol::legacy::LEGACY_PROTOCOL_VERSION;
     use crate::tool::{Tool, ToolError, ToolSpec};
     use serde_json::json;
     use std::sync::Arc;
