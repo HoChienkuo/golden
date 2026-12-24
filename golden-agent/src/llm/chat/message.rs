@@ -299,14 +299,13 @@ impl Message {
                 insert_at..insert_at,
                 replacements.map(ContentPart::ToolCall),
             );
-            self.sync_legacy_fields();
-        } else {
-            self.tool_calls = tool_calls;
         }
+        self.tool_calls = tool_calls;
         self
     }
 
     /// Sets the id of the tool call this message responds to.
+    /// For ordered content, updates only the first tool result, if present.
     pub fn tool_call_id(mut self, tool_call_id: impl Into<String>) -> Self {
         let tool_call_id = tool_call_id.into();
         if let Content::Parts(parts) = &mut self.content
@@ -342,7 +341,7 @@ impl Message {
                     },
                 );
             }
-            self.sync_legacy_fields();
+            self.sync_reasoning_fields();
         } else {
             self.reasoning = Some(reasoning);
         }
@@ -375,7 +374,7 @@ impl Message {
                 .find(|part| matches!(part, ContentPart::Reasoning { .. }))
             {
                 *block_signature = Some(signature);
-                self.sync_legacy_fields();
+                self.sync_reasoning_fields();
             } else {
                 self.reasoning_signature = Some(signature);
             }
@@ -408,34 +407,36 @@ impl Message {
             return;
         };
 
-        let mut reasoning_blocks = Vec::new();
-        let mut tool_calls = Vec::new();
-        let mut tool_call_id = None;
+        self.tool_calls = parts
+            .iter()
+            .filter_map(|part| match part {
+                ContentPart::ToolCall(call) => Some(call.clone()),
+                _ => None,
+            })
+            .collect();
+        self.tool_call_id = parts.iter().find_map(|part| match part {
+            ContentPart::ToolResult { tool_call_id, .. } => Some(tool_call_id.clone()),
+            _ => None,
+        });
+        self.sync_reasoning_fields();
+    }
 
-        for part in parts {
-            match part {
-                ContentPart::Reasoning { text, signature } => {
-                    reasoning_blocks.push((text.clone(), signature.clone()));
-                }
-                ContentPart::ToolCall(call) => tool_calls.push(call.clone()),
-                ContentPart::ToolResult {
-                    tool_call_id: id, ..
-                } => tool_call_id = Some(id.clone()),
-                ContentPart::Text { .. }
-                | ContentPart::ImageUrl { .. }
-                | ContentPart::OpaqueReasoning { .. } => {}
-            }
-        }
-
-        if let [(reasoning, signature)] = reasoning_blocks.as_slice() {
-            self.reasoning = Some(reasoning.clone());
+    /// Only a single reasoning block can be represented by the legacy fields.
+    fn sync_reasoning_fields(&mut self) {
+        let Content::Parts(parts) = &self.content else {
+            return;
+        };
+        let mut blocks = parts.iter().filter_map(|part| match part {
+            ContentPart::Reasoning { text, signature } => Some((text, signature)),
+            _ => None,
+        });
+        if let (Some((text, signature)), None) = (blocks.next(), blocks.next()) {
+            self.reasoning = Some(text.clone());
             self.reasoning_signature = signature.clone();
         } else {
             self.reasoning = None;
             self.reasoning_signature = None;
         }
-        self.tool_calls = tool_calls;
-        self.tool_call_id = tool_call_id;
     }
 }
 
@@ -450,6 +451,56 @@ fn is_false(value: &bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrelated_builders_preserve_explicit_tool_result_id() {
+        let message = Message::parts(Role::Tool, [ContentPart::Text { text: "ok".into() }])
+            .tool_call_id("explicit")
+            .tool_calls([]);
+        assert_eq!(message.tool_call_id.as_deref(), Some("explicit"));
+        let message = message.reasoning("thought").reasoning_signature("sig");
+        assert_eq!(message.tool_call_id.as_deref(), Some("explicit"));
+        assert_eq!(message.reasoning.as_deref(), Some("thought"));
+        assert_eq!(message.reasoning_signature.as_deref(), Some("sig"));
+    }
+
+    #[test]
+    fn first_tool_result_supplies_the_legacy_id() {
+        let result = |id: &str| ContentPart::ToolResult {
+            tool_call_id: id.into(),
+            content: "ok".into(),
+            is_error: false,
+        };
+        for mut parts in [vec![result("a")], vec![result("a"), result("b")]] {
+            let message = Message::parts(Role::Tool, parts.clone());
+            assert_eq!(message.tool_call_id.as_deref(), Some("a"));
+            let message = message.tool_call_id("new").tool_calls([]);
+            parts[0] = result("new");
+            assert_eq!(message.content, Content::Parts(parts));
+            assert_eq!(message.tool_call_id.as_deref(), Some("new"));
+        }
+    }
+
+    #[test]
+    fn replacing_and_clearing_calls_preserves_standalone_signature() {
+        let call = ToolCall {
+            id: "a".into(),
+            name: "tool".into(),
+            arguments: "{}".into(),
+        };
+        let message = Message::parts(Role::Assistant, [])
+            .reasoning_signature("sig")
+            .tool_calls([call.clone()]);
+        assert_eq!(message.tool_calls, std::slice::from_ref(&call));
+        assert_eq!(
+            message.content,
+            Content::Parts(vec![ContentPart::ToolCall(call)])
+        );
+        let message = message.tool_calls([]);
+        assert!(message.tool_calls.is_empty());
+        assert_eq!(message.content, Content::Parts(vec![]));
+        assert_eq!(message.reasoning_signature.as_deref(), Some("sig"));
+    }
 
     #[test]
     fn constructors_preserve_calls_and_join_visible_text() {
