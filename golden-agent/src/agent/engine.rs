@@ -207,6 +207,13 @@ impl Agent {
                 let action = action?;
                 let calls = message.tool_calls.clone();
                 record_message(&mut state, &mut pending, message);
+                // Expose this call's usage so a middleware can decide on the next
+                // step whether to compact.
+                if let Some(usage) = usage.clone() {
+                    state
+                        .context
+                        .insert(super::middleware::CompactionUsage(usage));
+                }
                 for middleware in self.middlewares.iter().rev() {
                     middleware.after_model(&mut state).await?;
                 }
@@ -269,6 +276,10 @@ impl Agent {
         if context.get::<RunId>().is_none() {
             context.insert(RunId(generate_id()));
         }
+        // Expose the checkpointer to middlewares that persist compaction state.
+        if let Some(cp) = &self.checkpointer {
+            context.insert(super::middleware::CompactionCheckpointer(Arc::clone(cp)));
+        }
 
         let mut messages = Vec::new();
         if let Some(cp) = &self.checkpointer
@@ -298,7 +309,14 @@ impl Agent {
         steps: usize,
     ) -> (ChatRequest, MaxStepsPolicy, ToolSet) {
         let mut request = self.request.clone();
-        request.messages = state.messages.clone();
+        // Messages hidden by compaction (is_context = false) stay in memory and
+        // in the checkpointer for auditing, but are not sent to the model.
+        request.messages = state
+            .messages
+            .iter()
+            .filter(|message| message.is_context)
+            .cloned()
+            .collect();
         if self.max_steps_policy == MaxStepsPolicy::FinalAnswer
             && steps + 1 == self.config.max_steps
         {

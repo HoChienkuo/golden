@@ -29,7 +29,10 @@ use crate::store::Store;
 pub use builder::AgentBuilder;
 pub use context::Context;
 pub use metadata::{RunId, ThreadId};
-pub use middleware::{DynamicPrompt, Middleware, ModelHandler, Retry, ToolHandler};
+pub use middleware::{
+    Compacting, CompactionCheckpointer, CompactionUsage, DeterministicSummarizer, DynamicPrompt,
+    Middleware, ModelHandler, Retry, SUMMARY_NAME, Summarizer, ToolHandler, Trigger, Turn,
+};
 pub use result::AgentResult;
 pub use state::AgentState;
 pub use tools::{ToolRegistry, ToolSet};
