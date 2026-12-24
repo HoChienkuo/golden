@@ -41,8 +41,8 @@ pub use llm::chat::{
     ToolCall, ToolChoice, Usage,
 };
 pub use llm::{
-    AnthropicLlm, AnthropicModel, ContextUsage, DeepSeekLlm, DeepSeekModel, HttpConfig,
-    LlamaCppLlm, ModelCatalog, ModelInfo, OllamaLlm, OpenAiLlm, OpenAiModel,
+    AnthropicLlm, AnthropicModel, ContextUsage, DeepSeekLlm, DeepSeekModel, FallbackModel,
+    HttpConfig, LlamaCppLlm, ModelCatalog, ModelInfo, OllamaLlm, OpenAiLlm, OpenAiModel,
 };
 pub use tool::{
     FromToolSpec, Tool, ToolAnnotations, ToolDefinition, ToolError, ToolSpec, parse_arguments,

@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::{
     Agent, AgentEvent, AgentState, ChatEvent, ChatModel, ChatRequest, ChatResponse, ChatStream,
-    CheckpointMessage, Checkpointer, Context, DynamicPrompt, Error, InMemoryCheckpointer, Message,
-    Role, ThreadId, ToolCall, ToolError, ToolSet, Usage,
+    CheckpointMessage, Checkpointer, Context, DynamicPrompt, Error, FallbackModel,
+    InMemoryCheckpointer, Message, Role, ThreadId, ToolCall, ToolError, ToolSet, Usage,
 };
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -183,6 +183,131 @@ impl crate::Tool for CalculateTool {
         let result = args.get("result").cloned().unwrap_or_default();
         Ok(json!({ "result": result }).to_string())
     }
+}
+
+#[tokio::test]
+async fn primary_model_is_tried_before_fallback_candidates() {
+    struct PrimaryFails;
+
+    #[async_trait]
+    impl ChatModel for PrimaryFails {
+        async fn chat(&self, _: &ChatRequest) -> Result<ChatResponse, Error> {
+            Err(Error::Api {
+                status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                body: None,
+                message: "unavailable".into(),
+            })
+        }
+
+        fn chat_stream(&self, _: &ChatRequest) -> ChatStream<'_> {
+            Box::pin(futures_util::stream::iter([Err(Error::Api {
+                status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                body: None,
+                message: "unavailable".into(),
+            })]))
+        }
+    }
+
+    struct Echo;
+
+    #[async_trait]
+    impl ChatModel for Echo {
+        async fn chat(&self, request: &ChatRequest) -> Result<ChatResponse, Error> {
+            Ok(ChatResponse {
+                id: "mock".into(),
+                model: request.model.clone(),
+                message: Message::assistant(request.model.clone()),
+                finish_reason: None,
+                usage: Some(usage()),
+                inference_speed: None,
+            })
+        }
+
+        fn chat_stream(&self, request: &ChatRequest) -> ChatStream<'_> {
+            Box::pin(futures_util::stream::iter([
+                Ok(ChatEvent::Text(request.model.clone())),
+                Ok(ChatEvent::Usage(usage())),
+            ]))
+        }
+    }
+
+    let switches = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&switches);
+    let agent = Agent::builder()
+        .model(PrimaryFails)
+        .request(ChatRequest::new("primary"))
+        .fallback_model(FallbackModel::new().model(Echo, "backup").on_switch(
+            move |failed, model| {
+                log.lock()
+                    .unwrap()
+                    .push((failed.to_string(), model.to_string()));
+            },
+        ))
+        .build()
+        .unwrap();
+
+    let result = agent.invoke(Message::user("go")).await.unwrap();
+    assert_eq!(result.text(), "backup");
+    assert_eq!(
+        switches.lock().unwrap().as_slice(),
+        &[("primary".to_string(), "backup".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn fallback_model_works_on_the_streaming_path() {
+    struct AlwaysFails;
+
+    #[async_trait]
+    impl ChatModel for AlwaysFails {
+        async fn chat(&self, _: &ChatRequest) -> Result<ChatResponse, Error> {
+            unreachable!()
+        }
+
+        fn chat_stream(&self, _: &ChatRequest) -> ChatStream<'_> {
+            Box::pin(futures_util::stream::iter([Err(Error::Api {
+                status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                body: None,
+                message: "unavailable".into(),
+            })]))
+        }
+    }
+
+    struct Echo;
+
+    #[async_trait]
+    impl ChatModel for Echo {
+        async fn chat(&self, _: &ChatRequest) -> Result<ChatResponse, Error> {
+            unreachable!()
+        }
+
+        fn chat_stream(&self, request: &ChatRequest) -> ChatStream<'_> {
+            Box::pin(futures_util::stream::iter([
+                Ok(ChatEvent::Text(request.model.clone())),
+                Ok(ChatEvent::Usage(usage())),
+            ]))
+        }
+    }
+
+    let agent = Agent::builder()
+        .fallback_model(
+            FallbackModel::new()
+                .model(AlwaysFails, "primary")
+                .model(Echo, "backup"),
+        )
+        .request(ChatRequest::new("primary"))
+        .build()
+        .unwrap();
+
+    let mut stream = agent.stream(Message::user("go"));
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event.unwrap());
+    }
+    assert_eq!(
+        events,
+        vec![AgentEvent::Text("backup".into()), AgentEvent::Done,]
+    );
 }
 
 #[tokio::test]

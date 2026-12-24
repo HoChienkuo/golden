@@ -46,6 +46,10 @@ name = "agent_stream"
 path = "examples/agent_stream.rs"
 
 [[example]]
+name = "agent_with_fallback"
+path = "examples/agent_with_fallback.rs"
+
+[[example]]
 name = "agent_usage"
 path = "examples/agent_usage.rs"
 

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::{Agent, AgentConfig, MaxStepsPolicy, Middleware, ToolRegistry, ToolSet};
 use crate::Error;
 use crate::checkpointer::Checkpointer;
+use crate::llm::FallbackModel;
 use crate::llm::chat::{ChatModel, ChatRequest};
 use crate::store::{RecallTool, RememberTool, Store};
 
@@ -10,6 +11,7 @@ use crate::store::{RecallTool, RememberTool, Store};
 #[derive(Default)]
 pub struct AgentBuilder {
     model: Option<Arc<dyn ChatModel>>,
+    fallback: Option<FallbackModel>,
     request: Option<ChatRequest>,
     tools: ToolSet,
     tool_registry: Option<ToolRegistry>,
@@ -31,6 +33,37 @@ impl AgentBuilder {
     /// Sets the chat model from a shared handle.
     pub fn shared_model(mut self, model: Arc<dyn ChatModel>) -> Self {
         self.model = Some(model);
+        self
+    }
+
+    /// Configures ordered fallback models.
+    ///
+    /// Fallbacks are tried when the primary model ([`Self::model`]) fails with
+    /// a transient or provider-specific error. Candidates are tried in order
+    /// on every call; the primary is tried first. Each candidate pairs a
+    /// [`ChatModel`] with the model name sent in [`ChatRequest::model`].
+    ///
+    /// May be combined with [`Self::model`]; without a primary, the first
+    /// fallback candidate is tried first. Use
+    /// [`FallbackModel::on_switch`](crate::FallbackModel::on_switch) to observe
+    /// switches. Streaming calls switch only before the first text or
+    /// reasoning delta.
+    ///
+    /// ```
+    /// use golden_agent::{Agent, ChatRequest, DeepSeekLlm, FallbackModel};
+    ///
+    /// let agent = Agent::builder()
+    ///     .model(DeepSeekLlm::new("key"))
+    ///     .fallback_model(
+    ///         FallbackModel::new()
+    ///             .model(DeepSeekLlm::new("key"), "deepseek-v4-pro"),
+    ///     )
+    ///     .request(ChatRequest::new("deepseek-flash"))
+    ///     .build();
+    /// # let _ = agent;
+    /// ```
+    pub fn fallback_model(mut self, fallback: FallbackModel) -> Self {
+        self.fallback = Some(fallback);
         self
     }
 
@@ -122,10 +155,31 @@ impl AgentBuilder {
 
     /// Builds the agent.
     ///
-    /// Fails with [`Error::MissingSetting`] if the model or base request was not
-    /// provided.
+    /// Fails with [`Error::MissingSetting`] if neither a model nor a fallback
+    /// model was provided, or if the base request was not provided.
+    ///
+    /// When both [`Self::model`] and [`Self::fallback_model`] are set, the
+    /// primary model is tried first and the fallback candidates follow it.
     pub fn build(mut self) -> Result<Agent, Error> {
-        let model = self.model.ok_or(Error::MissingSetting { name: "model" })?;
+        let model = match (self.model.take(), self.fallback.take()) {
+            (Some(model), None) => model,
+            (Some(model), Some(fallback)) => {
+                // The primary model goes to the front; the fallback model is the
+                // terminal handler and exposes the candidate order.
+                let primary_name = self
+                    .request
+                    .as_ref()
+                    .map(|request| request.model.clone())
+                    .unwrap_or_default();
+                fallback.with_primary(Arc::clone(&model), primary_name);
+                Arc::new(fallback)
+            }
+            (None, Some(fallback)) => {
+                // No primary: the first fallback candidate is tried first.
+                Arc::new(fallback)
+            }
+            (None, None) => return Err(Error::MissingSetting { name: "model" }),
+        };
         let request = self
             .request
             .ok_or(Error::MissingSetting { name: "request" })?;

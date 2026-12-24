@@ -27,8 +27,11 @@ The agent framework: `#[tool]` declaration, the ReAct agent loop, chat models
   `build_request` now filters by `is_context`.
   - Still open: `CacheExpiry` / `Manual` / `ModelRequested` triggers; an
     `AgentEvent::Compacted` stream event (and a "compaction in progress" event).
-- [ ] **Model fallback:** only a single model; `Retry` retries 429/5xx but cannot
-  switch models. Needed for multi-provider resilience.
+- [x] **Model fallback:** `FallbackModel` tries ordered provider/model
+  candidates on transient or provider-specific errors (`429`, `5xx`, `401`,
+  `403`, `404`, transport), promotes the healthy candidate to the front, and
+  streams an `AgentEvent::Fallback` on a switch. `AgentBuilder::fallback_model`
+  wires it in; streaming switches only before the first text/reasoning delta.
 - [ ] **Gemini support:** OpenAI, DeepSeek, Anthropic, llama.cpp, and Ollama are
   supported; Gemini is missing.
 
