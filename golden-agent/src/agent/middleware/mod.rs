@@ -5,8 +5,8 @@ mod prompt;
 mod retry;
 
 pub use compaction::{
-    Compacting, CompactionCheckpointer, CompactionUsage, DeterministicSummarizer, SUMMARY_NAME,
-    Summarizer, Trigger, Turn,
+    Compacting, CompactionCheckpointer, CompactionUsage, DeterministicSummarizer, LlmSummarizer,
+    SUMMARY_NAME, Summarizer, Trigger, Turn,
 };
 pub use middleware::{Middleware, ModelHandler, ToolHandler, model_chain, tool_chain};
 pub use prompt::DynamicPrompt;

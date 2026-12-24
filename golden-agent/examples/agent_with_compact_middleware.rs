@@ -11,8 +11,25 @@
 //! call and simply renders the compressed turns as a fixed outline —
 //! `## Objective`, `## Tool Calls`, `## Outcomes` — quoting the original text.
 //! That is a cheap, testable, hallucination-free *skeleton* summary, not a
-//! semantic rewrite. Pass a different [`Summarizer`] to `Compacting::summarizer`
-//! (for example one that calls a model) when prose summaries are preferred.
+//! semantic rewrite.
+//!
+//! To have a model write the summary, replace the summarizer with
+//! [`LlmSummarizer`]:
+//!
+//! ```ignore
+//! use golden_agent::{ChatRequest, Compacting, LlmSummarizer};
+//!
+//! let compacting = Compacting::default()
+//!     .context_window(128_000)
+//!     .summarizer(LlmSummarizer::new(
+//!         DeepSeekLlm::from_env(),
+//!         ChatRequest::new(DeepSeekModel::Flash.as_str()),
+//!     ));
+//! ```
+//!
+//! The LLM summarizer receives the same compressed turns (plus any prior
+//! summary) and returns one summary string; everything else about the pipeline
+//! is unchanged.
 
 use golden_agent::{
     Agent, ChatRequest, Compacting, Context, DeepSeekLlm, DeepSeekModel, InMemoryCheckpointer,

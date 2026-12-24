@@ -30,8 +30,8 @@ pub use reqwest;
 pub use agent::{
     Agent, AgentBuilder, AgentConfig, AgentEvent, AgentResult, AgentState, AgentStream, Compacting,
     CompactionCheckpointer, CompactionUsage, Context, DeterministicSummarizer, DynamicPrompt,
-    MaxStepsPolicy, Middleware, ModelHandler, Retry, SUMMARY_NAME, Summarizer, ToolHandler,
-    ToolRegistry, ToolSet, Trigger, Turn,
+    LlmSummarizer, MaxStepsPolicy, Middleware, ModelHandler, Retry, SUMMARY_NAME, Summarizer,
+    ToolHandler, ToolRegistry, ToolSet, Trigger, Turn,
 };
 pub use async_trait::async_trait;
 pub use error::{ApiErrorBody, ApiErrorDetail, Error};
