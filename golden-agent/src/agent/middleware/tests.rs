@@ -219,3 +219,79 @@ async fn streaming_forwards_partial_output_without_retrying() {
     assert!(matches!(stream.try_next().await, Err(Error::Api {status, ..}) if status == 503));
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn streaming_fills_only_missing_fields_from_middleware() {
+    use crate::{AgentEvent, ChatEvent};
+
+    struct Deltas(Vec<ChatEvent>);
+
+    #[async_trait]
+    impl ChatModel for Deltas {
+        async fn chat(&self, _: &ChatRequest) -> Result<ChatResponse, Error> {
+            unreachable!()
+        }
+
+        fn chat_stream(&self, _: &ChatRequest) -> ChatStream<'_> {
+            Box::pin(futures_util::stream::iter(self.0.iter().cloned().map(Ok)))
+        }
+    }
+
+    struct CompleteResponse;
+
+    #[async_trait]
+    impl Middleware for CompleteResponse {
+        async fn wrap_model_call(
+            &self,
+            request: ChatRequest,
+            next: &dyn ModelHandler,
+        ) -> Result<ChatResponse, Error> {
+            let mut response = next.handle(request).await?;
+            assert!(next.has_streamed());
+            response.message = Message::assistant("fallback").reasoning("extra");
+            Ok(response)
+        }
+    }
+
+    let text = ChatEvent::Text("live".into());
+    let reasoning = ChatEvent::Reasoning("thinking".into());
+    for (deltas, expected) in [
+        (
+            vec![reasoning.clone()],
+            vec![
+                AgentEvent::Reasoning("thinking".into()),
+                AgentEvent::Text("fallback".into()),
+                AgentEvent::Done,
+            ],
+        ),
+        (
+            vec![text.clone()],
+            vec![
+                AgentEvent::Text("live".into()),
+                AgentEvent::Reasoning("extra".into()),
+                AgentEvent::Done,
+            ],
+        ),
+        (
+            vec![reasoning, text],
+            vec![
+                AgentEvent::Reasoning("thinking".into()),
+                AgentEvent::Text("live".into()),
+                AgentEvent::Done,
+            ],
+        ),
+    ] {
+        let agent = Agent::builder()
+            .model(Deltas(deltas))
+            .request(ChatRequest::new("mock"))
+            .middleware(CompleteResponse)
+            .build()
+            .unwrap();
+        let events = agent
+            .stream(Message::user("go"))
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(events, expected);
+    }
+}

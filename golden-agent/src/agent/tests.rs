@@ -115,7 +115,7 @@ impl RecordingModel {
 }
 
 #[tokio::test]
-async fn stream_stops_after_a_return_direct_tool() {
+async fn stream_emits_direct_answer_after_tool_result_then_stops() {
     let model = RecordingModel::default();
     let agent = Agent::builder()
         .model(model.clone())
@@ -148,6 +148,10 @@ async fn stream_stops_after_a_return_direct_tool() {
             content: "{\"result\":36}".into(),
             is_error: false,
         }
+    );
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        AgentEvent::Text(r#"{"result":36}"#.into())
     );
     assert_eq!(stream.next().await.unwrap().unwrap(), AgentEvent::Done);
     assert!(stream.next().await.is_none());

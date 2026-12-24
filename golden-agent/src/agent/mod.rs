@@ -102,10 +102,11 @@ impl Default for AgentConfig {
 pub enum AgentEvent {
     /// A chunk of the model's reasoning (thinking) output.
     ///
-    /// Emitted only when the agent's request enables reasoning and the model
-    /// streams it. Each step's thinking arrives before that step's text.
+    /// Reasoning supplied by middleware after the model finishes can arrive
+    /// after text that was already streamed.
     Reasoning(String),
-    /// A chunk of assistant text.
+    /// A chunk of assistant text. A `return_direct` tool's nonempty answer
+    /// is also emitted here after the tool results.
     Text(String),
     /// A tool call the model requested.
     ToolCall(ToolCall),

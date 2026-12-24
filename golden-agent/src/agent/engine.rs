@@ -90,13 +90,14 @@ impl StreamedResponse {
 struct ModelCall {
     model: Arc<dyn ChatModel>,
     events: Option<mpsc::Sender<AgentEvent>>,
-    emitted: AtomicBool,
+    emitted_text: AtomicBool,
+    emitted_reasoning: AtomicBool,
 }
 
 #[async_trait::async_trait]
 impl middleware::ModelHandler for ModelCall {
     fn has_streamed(&self) -> bool {
-        self.emitted.load(Ordering::Relaxed)
+        self.emitted_text.load(Ordering::Relaxed) || self.emitted_reasoning.load(Ordering::Relaxed)
     }
 
     async fn handle(&self, request: ChatRequest) -> Result<ChatResponse, Error> {
@@ -107,11 +108,16 @@ impl middleware::ModelHandler for ModelCall {
         let mut stream = self.model.chat_stream(&request);
         while let Some(event) = stream.next().await {
             if let Some(delta) = response.push(event?)? {
+                let emitted = match &delta {
+                    AgentEvent::Text(_) => &self.emitted_text,
+                    AgentEvent::Reasoning(_) => &self.emitted_reasoning,
+                    _ => unreachable!("only text and reasoning are forwarded as deltas"),
+                };
                 events
                     .send(delta)
                     .await
                     .expect("receiver lives for the model call");
-                self.emitted.store(true, Ordering::Relaxed);
+                emitted.store(true, Ordering::Relaxed);
             }
         }
         let (message, finish_reason, usage) = response.finish();
@@ -149,7 +155,8 @@ impl Agent {
             let terminal = Arc::new(ModelCall {
                 model: self.model.clone(),
                 events,
-                emitted: AtomicBool::new(false),
+                emitted_text: AtomicBool::new(false),
+                emitted_reasoning: AtomicBool::new(false),
             });
             let model = middleware::model_chain(terminal.clone(), &self.middlewares);
             let mut steps = 0;
@@ -162,7 +169,8 @@ impl Agent {
                 }
                 let (request, policy, tools) = self.build_request(&state, steps);
                 let response = if let Some(receiver) = &mut receiver {
-                    terminal.emitted.store(false, Ordering::Relaxed);
+                    terminal.emitted_text.store(false, Ordering::Relaxed);
+                    terminal.emitted_reasoning.store(false, Ordering::Relaxed);
                     let mut call = model.handle(request);
                     // Poll both in this task so dropping the stream cancels the call.
                     let result = loop {
@@ -176,13 +184,14 @@ impl Agent {
                         yield Update::Event(delta);
                     }
                     let response = result?;
-                    if !terminal.emitted.load(Ordering::Relaxed) {
-                        // A middleware may supply a cached response without calling the model.
-                        if !response.reasoning().is_empty() {
-                            yield Update::Event(AgentEvent::Reasoning(response.reasoning().to_owned()));
-                        }
-                        if !response.text().is_empty() {
-                            yield Update::Event(AgentEvent::Text(response.text().into_owned()));
+                    // Middleware can supply either field even if the other streamed live.
+                    if !terminal.emitted_reasoning.load(Ordering::Relaxed) && !response.reasoning().is_empty() {
+                        yield Update::Event(AgentEvent::Reasoning(response.reasoning().to_owned()));
+                    }
+                    if !terminal.emitted_text.load(Ordering::Relaxed) {
+                        let text = response.text();
+                        if !text.is_empty() {
+                            yield Update::Event(AgentEvent::Text(text.into_owned()));
                         }
                     }
                     response
@@ -231,6 +240,9 @@ impl Agent {
                         record_message(&mut state, &mut pending, message);
                     }
                     if let Some(answer) = direct {
+                        if streaming && !answer.is_empty() {
+                            yield Update::Event(AgentEvent::Text(answer.clone()));
+                        }
                         record_message(&mut state, &mut pending, Message::assistant(answer));
                         complete = true;
                     }
