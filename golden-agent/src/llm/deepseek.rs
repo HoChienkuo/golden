@@ -6,7 +6,11 @@ use crate::llm::openai::OpenAiLlm;
 use async_trait::async_trait;
 
 /// Commonly used DeepSeek models.
-/// This list may fall behind; use `Custom` for unlisted models.
+///
+/// `deepseek-flash` is currently served by `DeepSeek-V4.1-Flash-1214`; the
+/// legacy names `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` are
+/// still accepted and routed to the same model. Use `Custom` for unlisted
+/// models.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum DeepSeekModel {
     #[default]
