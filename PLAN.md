@@ -32,8 +32,16 @@ The agent framework: `#[tool]` declaration, the ReAct agent loop, chat models
   `403`, `404`, transport), promotes the healthy candidate to the front, and
   streams an `AgentEvent::Fallback` on a switch. `AgentBuilder::fallback_model`
   wires it in; streaming switches only before the first text/reasoning delta.
-- [ ] **Gemini support:** OpenAI, DeepSeek, Anthropic, llama.cpp, and Ollama are
-  supported; Gemini is missing.
+- [x] **Gemini support:** OpenAI, DeepSeek, Anthropic, llama.cpp, Ollama, and Gemini are
+  supported. `GeminiLlm` speaks Google's native `generateContent` API (not the
+  OpenAI-compatible layer), verified against Google's proto/SDK: endpoint
+  `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`
+  (streaming adds `?alt=sse`), auth via `x-goog-api-key`, `contents`/`parts` with
+  `model` in place of `assistant`, a top-level `systemInstruction`, `toolConfig`
+  for tool choice, `thinkingConfig` for reasoning, `parametersJsonSchema` /
+  `responseJsonSchema` for JSON Schema, and `thought` parts for the reasoning
+  chain. Model list: `GeminiModel` (`gemini-4-carbon`, `gemini-4-neon`,
+  `gemini-helium`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, …).
 
 ### Medium priority — feature depth
 

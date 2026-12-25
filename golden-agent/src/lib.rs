@@ -42,8 +42,9 @@ pub use llm::chat::{
 };
 pub use llm::{
     AliYunBailianLlm, AnthropicLlm, AnthropicModel, BailianModel, BailianRegion, ContextUsage,
-    DeepSeekLlm, DeepSeekModel, FallbackModel, HttpConfig, LlamaCppLlm, ModelCatalog, ModelInfo,
-    OllamaLlm, OpenAiLlm, OpenAiModel, QianWenAiLlm, QianWenAiModel, QianWenAiRegion,
+    DeepSeekLlm, DeepSeekModel, FallbackModel, GeminiLlm, GeminiModel, HttpConfig, LlamaCppLlm,
+    ModelCatalog, ModelInfo, OllamaLlm, OpenAiLlm, OpenAiModel, QianWenAiLlm, QianWenAiModel,
+    QianWenAiRegion,
 };
 pub use tool::{
     FromToolSpec, Tool, ToolAnnotations, ToolDefinition, ToolError, ToolSpec, parse_arguments,

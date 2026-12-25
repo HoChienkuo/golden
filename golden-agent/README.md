@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Features
 
-- **Models** — Connect to OpenAI, DeepSeek, Anthropic, llama.cpp, Ollama, 阿里云百炼 and 千问AI, and list available models.
+- **Models** — Connect to OpenAI, DeepSeek, Anthropic, Gemini, llama.cpp, Ollama, 阿里云百炼 and 千问AI, and list available models.
 - **Chat** — Use streaming or non-streaming responses, prompt templates, structured output, reasoning and fast mode. Support varies by model.
 - **Tools** — Register functions with `#[tool]` and run tools automatically or in parallel. Optional built-in tools (filesystem, terminal, HTTP fetch, document readers) live in the `golden-tools` crate.
 - **History and memory** — Save conversations with `Checkpointer` and long-term memory with `Store`. Both support in-memory storage, SQLite, MySQL and PostgreSQL.
@@ -55,7 +55,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - [x] History compaction and summaries (`Compacting` middleware)
 - [ ] More compaction triggers (`CacheExpiry` / `Manual` / `ModelRequested`) and compaction events
-- [ ] Gemini support and model fallback
 - [ ] Stateful tools and human approval
 - [ ] Text splitting, embeddings and retrieval-augmented generation (RAG)
 - [ ] Multi-agent orchestration and HTTP / SSE endpoints

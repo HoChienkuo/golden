@@ -38,6 +38,10 @@ name = "agent"
 path = "examples/agent.rs"
 
 [[example]]
+name = "gemini"
+path = "examples/gemini.rs"
+
+[[example]]
 name = "return_direct"
 path = "examples/return_direct.rs"
 
