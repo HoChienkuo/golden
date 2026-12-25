@@ -10,6 +10,7 @@ mod ollama;
 mod platform;
 mod qianwenai;
 mod sse;
+mod zhipu;
 
 pub mod chat;
 pub mod openai;
@@ -26,3 +27,4 @@ pub use models::{ContextUsage, ModelCatalog, ModelInfo};
 pub use ollama::OllamaLlm;
 pub use openai::{OpenAiLlm, OpenAiModel};
 pub use qianwenai::{QianWenAiLlm, QianWenAiModel, QianWenAiRegion};
+pub use zhipu::{ZhipuLlm, ZhipuModel};

@@ -43,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## 功能
 
-- **模型接入**：OpenAI、DeepSeek、Anthropic、Gemini、llama.cpp、Ollama、阿里云百炼和千问AI，支持查询模型列表。
+- **模型接入**：OpenAI、DeepSeek、Anthropic、Gemini、llama.cpp、Ollama、阿里云百炼、千问AI 和智谱AI（GLM），支持查询模型列表（部分服务商提供）。
 - **对话**：流式与非流式响应、提示词模板、结构化输出、推理模式和快速模式。具体能力取决于模型。
 - **工具调用**：`#[tool]` 注册、自动调用与并行执行；可选的内置工具（文件系统、终端、HTTP 抓取、文档读取）位于 `golden-tools` crate。
 - **会话与记忆**：`Checkpointer` 保存会话历史，`Store` 管理长期记忆。两者均支持内存、SQLite、MySQL 和 PostgreSQL。

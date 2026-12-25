@@ -44,7 +44,7 @@ pub use llm::{
     AliYunBailianLlm, AnthropicLlm, AnthropicModel, BailianModel, BailianRegion, ContextUsage,
     DeepSeekLlm, DeepSeekModel, FallbackModel, GeminiLlm, GeminiModel, HttpConfig, LlamaCppLlm,
     ModelCatalog, ModelInfo, OllamaLlm, OpenAiLlm, OpenAiModel, QianWenAiLlm, QianWenAiModel,
-    QianWenAiRegion,
+    QianWenAiRegion, ZhipuLlm, ZhipuModel,
 };
 pub use tool::{
     FromToolSpec, Tool, ToolAnnotations, ToolDefinition, ToolError, ToolSpec, parse_arguments,
